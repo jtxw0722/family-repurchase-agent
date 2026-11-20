@@ -1,14 +1,6 @@
 pipeline {
     agent any
 
-    parameters {
-        string(
-            name: 'MCP_RUNTIME_DIR',
-            defaultValue: 'D:\\mcp-runtime\\family-repurchase-agent',
-            description: 'Local runtime directory for published MCP Server jar. Used by local Agent Host such as Claude Code.'
-        )
-    }
-
     options {
         disableConcurrentBuilds()
         skipDefaultCheckout(true)
@@ -20,8 +12,6 @@ pipeline {
         SERVICE_NAME = 'family-repurchase-agent'
 
         BACKEND_LOCAL_JAR = 'target\\family-repurchase-agent.jar'
-        MCP_LOCAL_JAR = 'adapters\\mcp\\family-repurchase-mcp-java-server\\target\\family-repurchase-mcp-java-server.jar'
-        MCP_RUNTIME_JAR_NAME = 'family-repurchase-mcp-java-server.jar'
 
         REMOTE_TMP_JAR = '/tmp/family-repurchase-agent.jar'
         REMOTE_APP_JAR = '/opt/family-repurchase-agent/app/family-repurchase-agent.jar'
@@ -37,7 +27,7 @@ pipeline {
             }
         }
 
-        stage('Build Backend') {
+        stage('Build Application') {
             steps {
                 bat encoding: 'UTF-8', script: '''
                 @echo off
@@ -46,19 +36,6 @@ pipeline {
                 set MAVEN_OPTS=-Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8 -Duser.language=en -Duser.country=US
 
                 mvn clean package -DskipTests
-                if errorlevel 1 exit /b %errorlevel%
-                '''
-            }
-        }
-
-        stage('Build MCP Server') {
-            steps {
-                bat encoding: 'UTF-8', script: '''
-                @echo off
-                chcp 65001 >NUL
-                set MAVEN_OPTS=-Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8 -Duser.language=en -Duser.country=US
-
-                mvn -f adapters\\mcp\\family-repurchase-mcp-java-server\\pom.xml clean package -DskipTests
                 if errorlevel 1 exit /b %errorlevel%
                 '''
             }
@@ -77,56 +54,12 @@ pipeline {
                     exit /b 1
                 )
 
-                if not exist "%MCP_LOCAL_JAR%" (
-                    echo MCP jar not found: %MCP_LOCAL_JAR%
-                    exit /b 1
-                )
-
                 echo Backend jar: %BACKEND_LOCAL_JAR%
-                echo MCP jar: %MCP_LOCAL_JAR%
                 '''
             }
         }
 
-        stage('Publish MCP Server Locally') {
-            steps {
-                bat encoding: 'UTF-8', script: '''
-                @echo off
-                chcp 65001 >NUL
-                setlocal EnableExtensions
-
-                set "MCP_SOURCE_JAR=%MCP_LOCAL_JAR%"
-                set "MCP_RUNTIME_JAR=%MCP_RUNTIME_DIR%\\%MCP_RUNTIME_JAR_NAME%"
-
-                echo ===== Publish MCP Server locally =====
-                echo MCP_SOURCE_JAR=%MCP_SOURCE_JAR%
-                echo MCP_RUNTIME_DIR=%MCP_RUNTIME_DIR%
-                echo MCP_RUNTIME_JAR=%MCP_RUNTIME_JAR%
-
-                if "%MCP_RUNTIME_DIR%"=="" (
-                    echo MCP_RUNTIME_DIR is empty.
-                    exit /b 1
-                )
-
-                if not exist "%MCP_SOURCE_JAR%" (
-                    echo MCP_SOURCE_JAR not found: %MCP_SOURCE_JAR%
-                    exit /b 1
-                )
-
-                if not exist "%MCP_RUNTIME_DIR%" (
-                    mkdir "%MCP_RUNTIME_DIR%"
-                    if errorlevel 1 exit /b %errorlevel%
-                )
-
-                copy /Y "%MCP_SOURCE_JAR%" "%MCP_RUNTIME_JAR%"
-                if errorlevel 1 exit /b %errorlevel%
-
-                echo MCP Server published to %MCP_RUNTIME_JAR%
-                '''
-            }
-        }
-
-        stage('Deploy Backend') {
+        stage('Deploy Application') {
             steps {
                 withCredentials([
                     string(credentialsId: 'family-repurchase-server-host', variable: 'DEPLOY_HOST'),

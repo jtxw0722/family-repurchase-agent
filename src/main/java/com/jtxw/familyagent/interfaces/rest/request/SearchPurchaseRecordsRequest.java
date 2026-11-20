@@ -6,7 +6,7 @@ import jakarta.validation.constraints.NotBlank;
 
 /**
  * @Author: jtxw
- * @Date: 2026/06/12 13:09:27
+ * @Date: 2026/11/20 17:32:01
  * @Description: 原始购买记录关键词检索请求，用于接收 REST Tool API 的只读历史订单样本查询参数。
  */
 @Schema(description = "原始购买记录关键词检索请求")
@@ -42,6 +42,10 @@ public class SearchPurchaseRecordsRequest {
      */
     @Schema(description = "可选结束日期，格式 yyyy-MM-dd", example = "2026-06-12")
     private String toDate;
+
+    /** 可选商品词，须与主关键词同时命中，空白时不加筛选。 */
+    @Schema(description = "可选商品词，须与主关键词同时命中", example = "猫粮")
+    private String productKeyword;
 
     public SearchPurchaseRecordsRequest() {
     }
@@ -86,12 +90,22 @@ public class SearchPurchaseRecordsRequest {
         this.toDate = toDate;
     }
 
+    /** @return 可选商品关键词，空值代表只按主词检索 */
+    public String getProductKeyword() {
+        return productKeyword;
+    }
+
+    /** @param productKeyword 需与主词同时命中的商品词，允许为空 */
+    public void setProductKeyword(String productKeyword) {
+        this.productKeyword = productKeyword;
+    }
+
     /**
      * 将 REST 请求参数转换为应用层原始购买记录检索查询。
      *
      * @return 原始购买记录检索查询
      */
     public SearchPurchaseRecordsQuery toQuery() {
-        return new SearchPurchaseRecordsQuery(keyword, owner, limit, fromDate, toDate);
+        return new SearchPurchaseRecordsQuery(keyword, owner, limit, fromDate, toDate, productKeyword);
     }
 }

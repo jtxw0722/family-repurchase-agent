@@ -4,6 +4,7 @@ import com.jtxw.familyagent.application.query.SearchPurchaseRecordsQuery;
 import com.jtxw.familyagent.domain.model.PurchaseRecord;
 import com.jtxw.familyagent.infrastructure.persistence.PurchaseRecordRepository;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
@@ -11,7 +12,7 @@ import java.util.List;
 
 /**
  * @Author: jtxw
- * @Date: 2026/11/11 19:06:04
+ * @Date: 2026/11/20 17:32:01
  * @Description: 原始购买记录检索应用服务，负责清洗查询参数并返回只读历史订单样本。
  */
 @Service
@@ -54,11 +55,14 @@ public class PurchaseRecordSearchService {
      * @param query 原始购买记录检索查询，keyword 必填，owner 可选
      * @return 原始购买记录检索结果，无匹配时 records 为空数组
      */
+    @Transactional(readOnly = true)
     public SearchPurchaseRecordsResult search(SearchPurchaseRecordsQuery query) {
         if (query == null) {
             throw new IllegalArgumentException("检索请求不能为空");
         }
         String keyword = normalizeKeyword(query.keyword());
+        String productKeyword = query.productKeyword() == null || query.productKeyword().isBlank()
+                ? null : query.productKeyword().strip();
         String owner = normalizeOwner(query.owner());
         int limit = normalizeLimit(query.limit());
         DateRange dateRange = normalizeDateRange(query.fromDate(), query.toDate());
@@ -67,14 +71,16 @@ public class PurchaseRecordSearchService {
                 keyword,
                 owner,
                 dateRange.fromOrderTime(),
-                dateRange.toOrderTime()
+                dateRange.toOrderTime(),
+                productKeyword
         );
         List<SearchPurchaseRecordsResult.Item> records = purchaseRecordRepository.listByKeyword(
                         keyword,
                         owner,
                         dateRange.fromOrderTime(),
                         dateRange.toOrderTime(),
-                        limit
+                        limit,
+                        productKeyword
                 )
                 .stream()
                 .map(this::toItem)

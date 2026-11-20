@@ -19,7 +19,7 @@ import java.util.Optional;
 
 /**
  * @Author: jtxw
- * @Date: 2026/11/11 19:34:39
+ * @Date: 2026/11/20 17:32:01
  * @Description: 购买记录仓储，负责订单明细的写入和价格统计查询。
  */
 @Repository
@@ -437,14 +437,17 @@ public class PurchaseRecordRepository {
      * @param fromOrderTime 可选订单时间下界，格式 yyyy-MM-dd HH:mm:ss
      * @param toOrderTime   可选订单时间上界，格式 yyyy-MM-dd HH:mm:ss
      * @param limit         最大返回条数
+     * @param productKeyword 可选第二个关键词，匹配商品原名、归一化名称和分类
      * @return 按订单时间倒序排列的原始购买记录样本
      */
     public List<PurchaseRecord> listByKeyword(String keyword,
                                               String owner,
                                               String fromOrderTime,
                                               String toOrderTime,
-                                              int limit) {
+                                              int limit,
+                                              String productKeyword) {
         String likeKeyword = "%" + escapeLikeKeyword(keyword) + "%";
+        String productFilter = productKeyword == null ? null : "%" + escapeLikeKeyword(productKeyword) + "%";
         return jdbcTemplate.query("""
                 SELECT * FROM purchase_records
                 WHERE (? IS NULL OR owner = ?)
@@ -457,6 +460,11 @@ public class PurchaseRecordRepository {
                     OR COALESCE(sub_category, '') LIKE ? ESCAPE '\\'
                     OR COALESCE(normalized_name, '') LIKE ? ESCAPE '\\'
                   )
+                  AND (? IS NULL
+                    OR COALESCE(product_name, '') LIKE ? ESCAPE '\\'
+                    OR COALESCE(normalized_name, '') LIKE ? ESCAPE '\\'
+                    OR COALESCE(category, '') LIKE ? ESCAPE '\\'
+                    OR COALESCE(sub_category, '') LIKE ? ESCAPE '\\')
                 ORDER BY order_time DESC, id DESC
                 LIMIT ?
                 """, rowMapper(),
@@ -464,6 +472,7 @@ public class PurchaseRecordRepository {
                 fromOrderTime, fromOrderTime,
                 toOrderTime, toOrderTime,
                 likeKeyword, likeKeyword, likeKeyword, likeKeyword, likeKeyword,
+                productFilter, productFilter, productFilter, productFilter, productFilter,
                 limit);
     }
 
@@ -476,10 +485,12 @@ public class PurchaseRecordRepository {
      * @param owner         可选订单归属人；为空时查询全家庭样本
      * @param fromOrderTime 可选订单时间下界，格式 yyyy-MM-dd HH:mm:ss
      * @param toOrderTime   可选订单时间上界，格式 yyyy-MM-dd HH:mm:ss
+     * @param productKeyword 可选第二个关键词，与明细查询使用相同筛选条件
      * @return 符合条件的原始购买记录数量
      */
-    public int countByKeyword(String keyword, String owner, String fromOrderTime, String toOrderTime) {
+    public int countByKeyword(String keyword, String owner, String fromOrderTime, String toOrderTime, String productKeyword) {
         String likeKeyword = "%" + escapeLikeKeyword(keyword) + "%";
+        String productFilter = productKeyword == null ? null : "%" + escapeLikeKeyword(productKeyword) + "%";
         Integer count = jdbcTemplate.queryForObject("""
                 SELECT COUNT(*) FROM purchase_records
                 WHERE (? IS NULL OR owner = ?)
@@ -492,11 +503,17 @@ public class PurchaseRecordRepository {
                     OR COALESCE(sub_category, '') LIKE ? ESCAPE '\\'
                     OR COALESCE(normalized_name, '') LIKE ? ESCAPE '\\'
                   )
+                  AND (? IS NULL
+                    OR COALESCE(product_name, '') LIKE ? ESCAPE '\\'
+                    OR COALESCE(normalized_name, '') LIKE ? ESCAPE '\\'
+                    OR COALESCE(category, '') LIKE ? ESCAPE '\\'
+                    OR COALESCE(sub_category, '') LIKE ? ESCAPE '\\')
                 """, Integer.class,
                 owner, owner,
                 fromOrderTime, fromOrderTime,
                 toOrderTime, toOrderTime,
-                likeKeyword, likeKeyword, likeKeyword, likeKeyword, likeKeyword);
+                likeKeyword, likeKeyword, likeKeyword, likeKeyword, likeKeyword,
+                productFilter, productFilter, productFilter, productFilter, productFilter);
         return count == null ? 0 : count;
     }
 

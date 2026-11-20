@@ -7,10 +7,10 @@ import { initActions } from "./actions.js";
 import { initNavigation } from "./navigation.js?v=20261119-dashboards";
 import { initHomeDashboard } from "./dashboard.js";
 import { initInventory } from "./inventory.js";
-import { initAssistant } from "./assistant.js?v=20261119-stream";
+import { initAssistant } from "./assistant.js?v=20261121-chat-loading";
 
 export const modules = ["compare", "purchases", "record", "normalization", "order-import", "inventory", "assistant"];
-const VERSION = '20261119-dashboards';
+const VERSION = '20261121-chat-upload';
 
 export async function loadModule(name) {
     const response = await fetch(new URL('../modules/' + name + '.html?v=' + VERSION, import.meta.url));

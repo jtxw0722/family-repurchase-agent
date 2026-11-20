@@ -28,15 +28,20 @@ jobs:
           java-version: '17'
           cache: maven
 
-      - name: Test main project
-        run: mvn test
+      - name: Test and package application
+        run: mvn package
 
-      - name: Test MCP server
-        run: mvn -f adapters/mcp/family-repurchase-mcp-java-server/pom.xml test
-
-      - name: Package MCP server
-        run: mvn -f adapters/mcp/family-repurchase-mcp-java-server/pom.xml package
-
-      - name: Smoke test MCP server
-        shell: pwsh
-        run: ./scripts/smoke-test-mcp.ps1
+      - name: Smoke test embedded MCP over HTTP
+        shell: bash
+        run: |
+          java -jar target/family-repurchase-agent.jar --server.address=127.0.0.1 \
+            --spring.datasource.url="jdbc:sqlite:$RUNNER_TEMP/family-agent-smoke.sqlite" \
+            > "$RUNNER_TEMP/family-agent-smoke.log" 2>&1 &
+          app_pid=$!
+          trap 'kill "$app_pid" 2>/dev/null || true' EXIT
+          if ! curl --retry 20 --retry-all-errors --retry-delay 1 --max-time 3 -fsS \
+              http://127.0.0.1:8080/api/inventory/replenishment-overview > /dev/null; then
+            cat "$RUNNER_TEMP/family-agent-smoke.log"
+            exit 1
+          fi
+          pwsh -NoProfile -File ./scripts/smoke-test-mcp.ps1 -NormalizedName 猫砂

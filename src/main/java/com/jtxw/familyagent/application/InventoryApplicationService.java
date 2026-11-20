@@ -1,5 +1,6 @@
 package com.jtxw.familyagent.application;
 
+import com.jtxw.familyagent.domain.model.InventoryLookupResult;
 import com.jtxw.familyagent.domain.model.ReplenishmentOverviewItem;
 import com.jtxw.familyagent.domain.policy.InventoryPolicy;
 import com.jtxw.familyagent.domain.policy.InventoryPolicy.Purchase;
@@ -13,7 +14,7 @@ import java.util.*;
 
 /**
  * @Author: jtxw
- * @Date: 2026/11/19 19:39:30
+ * @Date: 2026/11/19 20:17:19
  * @Description: 独立库存应用服务，协调事务、幂等入库与重置、自动估算缓存、人工参数及查询时补货提醒
  */
 @Service
@@ -35,6 +36,8 @@ public class InventoryApplicationService {
     private static final String DEPLETION_OVERDUE = "已超过预计耗尽日期";
     /** 数量确认为零且缺少有效预测时的补货状态。 */
     private static final String OUT_OF_STOCK = "库存为零，请补货";
+    /** 归一化商品存在但尚未建立库存档案的状态。 */
+    private static final String INVENTORY_NOT_TRACKED = "尚未建立库存档案";
     /** 最近入库备注长度上限，单位字符，固定500。 */
     private static final int MAX_RECEIPT_NOTE_LENGTH = 500;
     /** 库存仓储，不允许为空。 */
@@ -60,6 +63,35 @@ public class InventoryApplicationService {
     public List<Map<String, Object>> list() { return repository.ids().stream().map(this::detail).toList(); }
 
     /**
+     * 按归一化名称只读查询单个商品，实时模拟消耗而不更新库存或预测缓存。
+     *
+     * @param normalizedName 规则库中的完整归一化名称，允许前后空白
+     * @return 库存与预计补货日期；已有规则但未建档时返回 tracked=false
+     * @throws IllegalArgumentException 名称为空或没有对应规则时抛出
+     */
+    @Transactional(readOnly = true)
+    public InventoryLookupResult lookup(String normalizedName) {
+        if (normalizedName == null || normalizedName.isBlank()) {
+            throw new IllegalArgumentException("normalizedName 不能为空");
+        }
+        Map<String, Object> product = repository.findProductByNormalizedName(normalizedName.strip())
+                .orElseThrow(() -> new IllegalArgumentException("未找到归一化商品，请核对规则库中的完整名称"));
+        String productName = (String) product.get("normalized_name");
+        Number inventoryId = (Number) product.get("inventory_id");
+        if (inventoryId == null) {
+            return new InventoryLookupResult(productName, false, null, (String) product.get("standard_unit"),
+                    null, null, null, INVENTORY_NOT_TRACKED, null, false, null);
+        }
+        Map<String, Object> result = projectReadOnly(inventoryId.longValue());
+        return new InventoryLookupResult(productName, true, decimal(result, "display_estimated_quantity"),
+                (String) result.get("display_unit"), decimal(result, "remaining_days"),
+                (LocalDate) result.get("depletion_date"), (LocalDate) result.get("reminder_date"),
+                (String) result.get("status"), (String) result.get("effective_source"),
+                Boolean.TRUE.equals(result.get("estimate_pending")),
+                result.get("snoozed_until") == null ? null : date(result.get("snoozed_until")));
+    }
+
+    /**
      * 只读计算首页补货看板。自动速度和时间线变化只在内存中模拟，避免打开首页写入库存缓存。
      *
      * @return 需要补货的商品，紧急商品优先，再按提醒日期排序；无提醒时返回空列表
@@ -83,11 +115,7 @@ public class InventoryApplicationService {
      * @return 即时或临近提醒；未到窗口、已延后或资料不足时返回 null
      */
     private ReplenishmentOverviewItem replenishmentItem(long id) {
-        Map<String, Object> item = repository.find(id);
-        BigDecimal currentRate = "MANUAL".equals(item.get("effective_source")) ? rate(item)
-                : automaticEstimate(number(item, "normalized_product_id"), (String) item.get("base_unit"),
-                        new ArrayList<>()).rate();
-        var result = view(item, timeline.preview(item, List.of(), currentRate), currentRate);
+        var result = projectReadOnly(id);
         String status = (String) result.get("status");
         return switch (status) {
             case REPLENISH_NOW, REPLENISH_SOON, DEPLETION_OVERDUE, OUT_OF_STOCK ->
@@ -96,6 +124,20 @@ public class InventoryApplicationService {
                             (LocalDate) result.get("depletion_date"), (LocalDate) result.get("reminder_date"));
             default -> null;
         };
+    }
+
+    /**
+     * 复用库存视图和时间线逻辑，在内存中应用当前有效消耗速度。
+     *
+     * @param id 已存在的库存档案 ID
+     * @return 当前库存预测视图，不持久化预测或消耗速度
+     */
+    private Map<String, Object> projectReadOnly(long id) {
+        Map<String, Object> item = repository.find(id);
+        BigDecimal currentRate = "MANUAL".equals(item.get("effective_source")) ? rate(item)
+                : automaticEstimate(number(item, "normalized_product_id"), (String) item.get("base_unit"),
+                        new ArrayList<>()).rate();
+        return view(item, timeline.preview(item, List.of(), currentRate), currentRate);
     }
 
     /**

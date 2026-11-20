@@ -1,4 +1,4 @@
-package com.jtxw.familyagent.mcp;
+package com.jtxw.familyagent.interfaces.mcp;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -8,12 +8,18 @@ import java.util.Locale;
 
 /**
  * @Author: jtxw
- * @Date: 2026/05/28/00:17
+ * @Date: 2026/11/20 14:12:37
  * @Description: import_file 文件路径安全校验，限制 MCP Host 可导入的本地文件范围
  */
 public class ImportFilePathValidator {
+    /** 服务器本地可导入目录，均为绝对路径；空集合表示当前未放行任何目录。 */
     private final List<Path> allowedDirs;
 
+    /**
+     * 注入服务器侧配置的导入目录。
+     *
+     * @param allowedDirs 允许访问的目录，非空
+     */
     public ImportFilePathValidator(List<Path> allowedDirs) {
         this.allowedDirs = allowedDirs;
     }
@@ -23,6 +29,7 @@ public class ImportFilePathValidator {
      *
      * @param filePath MCP 工具入参中的文件路径
      * @return 原始路径和解析后的绝对路径
+     * @throws ToolExecutionException 文件不存在、越界或类型不受支持时抛出
      */
     public SafeImportFile validate(String filePath) {
         requireText(filePath, "filePath");
@@ -57,6 +64,12 @@ public class ImportFilePathValidator {
         return new SafeImportFile(originalPath, realPath);
     }
 
+    /**
+     * 比较路径时解析目录的链接，尚未建立的目录按规范化绝对路径处理。
+     *
+     * @param allowedDir 配置中的目录
+     * @return 可供比较的目录路径
+     */
     private Path toRealAllowedDir(Path allowedDir) {
         try {
             if (Files.exists(allowedDir)) {
@@ -74,6 +87,13 @@ public class ImportFilePathValidator {
         }
     }
 
+    /**
+     * @Author: jtxw
+     * @Date: 2026/11/20 14:12:37
+     * @Description: 保存导入工具请求路径与通过服务器白名单检查后的实际文件路径
+     * @param originalPath 用户提供的路径，已移除首尾空白
+     * @param resolvedPath 校验后的真实绝对路径，非空
+     */
     public record SafeImportFile(String originalPath, Path resolvedPath) {
     }
 }

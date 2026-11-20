@@ -58,3 +58,15 @@ test('流式错误和缺少完成事件的回复均拒绝作为完整答复', as
     assert.deepEqual(received, ['部分']);
     await assert.rejects(readAssistantStream(new Response('{"delta":"部分"}\n'), () => {}), /提前结束/);
 });
+
+test('流式确认事件交给操作按钮，确认摘要不混入模型正文', async () => {
+    const {readAssistantStream} = await assistant;
+    const text = [];
+    const options = [];
+    const confirmation = {id: 'synthetic-id', label: '确认导入', details: 'examples/sample_orders.csv'};
+    const events = [{delta: '请核对待导入的文件。'}, {confirmations: [confirmation]}, {done: true}];
+    await readAssistantStream(new Response(events.map(event => JSON.stringify(event)).join('\n')),
+        delta => text.push(delta), available => options.push(...available));
+    assert.deepEqual(text, ['请核对待导入的文件。']);
+    assert.deepEqual(options, [confirmation]);
+});

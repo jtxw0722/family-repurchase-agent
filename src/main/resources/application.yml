@@ -6,12 +6,26 @@ spring:
     banner-mode: off
   config:
     import: optional:file:.env[.properties]
+  ai:
+    mcp:
+      server:
+        name: family-repurchase-agent
+        protocol: STREAMABLE
+        type: SYNC
+        annotation-scanner:
+          enabled: false
+        capabilities:
+          resource: false
+          prompt: false
+          completion: false
 
 server:
   port: 8080
 
 family-agent:
   reports-dir: ./reports
+  mcp:
+    import-allowed-dirs: ${FAMILY_AGENT_IMPORT_ALLOWED_DIRS:}
   assistant:
     # 网页聊天使用独立配置，三项为空时页面提示完成服务端配置。
     base-url: ${FAMILY_AGENT_ASSISTANT_BASE_URL:}

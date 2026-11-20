@@ -5,9 +5,11 @@ import com.jtxw.familyagent.domain.model.RecordPurchaseResult;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.function.Predicate;
+
 /**
  * @Author: jtxw
- * @Date: 2026/11/17 19:42:04
+ * @Date: 2026/11/21 05:54:03
  * @Description: 记录样本应用协调器，在同一事务内保存真实购买和增加库存，不介入批量历史导入或价格计算
  */
 @Service
@@ -35,11 +37,26 @@ public class RecordSampleInventoryService {
      */
     @Transactional(rollbackFor = Exception.class)
     public RecordPurchaseResult record(RecordPurchaseCommand command, boolean receiveInventory) {
+        return record(command, row -> receiveInventory);
+    }
+
+    /**
+     * 在同一个事务中保存购买明细，并只为本次确认要跟踪的商品同步库存。
+     *
+     * @param command 购买记录命令，试算不写库
+     * @param receiveInventory 根据已处理的明细选择需要入库的商品，非空
+     * @return 购买记录结果，任一入库失败时整体回滚
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public RecordPurchaseResult record(RecordPurchaseCommand command,
+                                       Predicate<RecordPurchaseResult.RecordResult> receiveInventory) {
         var result = purchases.record(command);
-        if (receiveInventory && !result.dryRun()) {
+        if (!result.dryRun()) {
             for (var row : result.records()) {
                 // 疑似重复和待复核记录沿用原有排除决定，不自动增加当前库存。
-                if ("include".equals(row.decision()) && row.recordId() != null) { inventory.receivePurchase(row.recordId()); }
+                if ("include".equals(row.decision()) && row.recordId() != null && receiveInventory.test(row)) {
+                    inventory.receivePurchase(row.recordId());
+                }
             }
         }
         return result;

@@ -1,250 +1,92 @@
-﻿param(
-    [int]$TimeoutMs = 30000,
-    [string]$McpJarPath = "",
-    [string]$JavaExe = "java"
+param(
+    [string]$McpUrl = 'http://127.0.0.1:8080/mcp',
+    [string]$NormalizedName = '',
+    [int]$TimeoutSeconds = 15
 )
 
-$ErrorActionPreference = "Stop"
+$ErrorActionPreference = 'Stop'
+$headers = @{ Accept = 'application/json, text/event-stream' }
 
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$OutputEncoding = [System.Text.Encoding]::UTF8
-
-$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-
-if ([string]::IsNullOrWhiteSpace($McpJarPath)) {
-    $McpJarPath = Join-Path $repoRoot "adapters/mcp/family-repurchase-mcp-java-server/target/family-repurchase-mcp-java-server.jar"
-
-    if (-not (Test-Path $McpJarPath)) {
-        throw "MCP jar not found: $McpJarPath. Run: mvn -f adapters/mcp/family-repurchase-mcp-java-server/pom.xml package"
+function Invoke-McpMessage($Message) {
+    $options = @{
+        Uri = $McpUrl
+        Method = 'Post'
+        Headers = $headers
+        ContentType = 'application/json; charset=utf-8'
+        Body = [Text.Encoding]::UTF8.GetBytes(($Message | ConvertTo-Json -Depth 12 -Compress))
+        TimeoutSec = $TimeoutSeconds
+        UseBasicParsing = $true
     }
-
-    $McpJarPath = (Resolve-Path $McpJarPath).Path
-} else {
-    $McpJarPath = (Resolve-Path $McpJarPath).Path
+    Invoke-WebRequest @options
 }
 
-Write-Host "Using MCP jar: $McpJarPath"
-Write-Host "Using Java executable: $JavaExe"
-Write-Host "Repo root: $repoRoot"
-Write-Host "TimeoutMs: $TimeoutMs"
+function Get-McpResult($Response, [int]$Id) {
+    # Windows PowerShell can use a different default encoding for SSE without a charset.
+    $content = [Text.Encoding]::UTF8.GetString($Response.RawContentStream.ToArray())
+    if ([string]$Response.Headers['Content-Type'] -like 'text/event-stream*') {
+        $messages = foreach ($event in ($content -split '\r?\n\r?\n')) {
+            $payload = ($event -split '\r?\n' | Where-Object { $_ -like 'data:*' } |
+                ForEach-Object { $_.Substring(5).TrimStart() }) -join [Environment]::NewLine
+            if ($payload) { $payload | ConvertFrom-Json }
+        }
+    } else {
+        $messages = $content | ConvertFrom-Json
+    }
 
-$initializeRequest = @{
-    jsonrpc = "2.0"
+    $message = $messages | Where-Object { $_.id -eq $Id } | Select-Object -First 1
+    if ($message.error) { throw "MCP request $Id failed: $($message.error.message)" }
+    if ($null -eq $message.result) { throw "No MCP result for request $Id." }
+    $message.result
+}
+
+$initialize = Invoke-McpMessage @{
+    jsonrpc = '2.0'
     id = 1
-    method = "initialize"
+    method = 'initialize'
     params = @{
-        protocolVersion = "2024-11-05"
+        protocolVersion = '2025-06-18'
         capabilities = @{}
-        clientInfo = @{
-            name = "ci-smoke-test"
-            version = "1.0.0"
-        }
-    }
-} | ConvertTo-Json -Compress -Depth 10
-
-$requests = @(
-    $initializeRequest,
-    '{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}',
-    '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
-)
-
-$inputText = ($requests -join [Environment]::NewLine) + [Environment]::NewLine
-
-$processInfo = [System.Diagnostics.ProcessStartInfo]::new()
-$processInfo.FileName = $JavaExe
-$processInfo.Arguments = "-jar `"$McpJarPath`""
-$processInfo.WorkingDirectory = $repoRoot
-$processInfo.RedirectStandardInput = $true
-$processInfo.RedirectStandardOutput = $true
-$processInfo.RedirectStandardError = $true
-$processInfo.UseShellExecute = $false
-$processInfo.CreateNoWindow = $true
-
-if ($processInfo.PSObject.Properties.Name -contains "StandardOutputEncoding") {
-    $processInfo.StandardOutputEncoding = [System.Text.Encoding]::UTF8
-}
-
-if ($processInfo.PSObject.Properties.Name -contains "StandardErrorEncoding") {
-    $processInfo.StandardErrorEncoding = [System.Text.Encoding]::UTF8
-}
-
-$process = [System.Diagnostics.Process]::new()
-$process.StartInfo = $processInfo
-
-function Stop-McpProcess {
-    if ($null -ne $process -and -not $process.HasExited) {
-        try {
-            $process.Kill()
-        } catch {
-            # ignored
-        }
-
-        try {
-            $process.WaitForExit(5000) | Out-Null
-        } catch {
-            # ignored
-        }
+        clientInfo = @{ name = 'family-agent-smoke-test'; version = '1.0.0' }
     }
 }
-
-function Wait-TaskResult {
-    param(
-        [Parameter(Mandatory = $true)]
-        [object]$Task,
-
-        [int]$WaitMs = 5000
-    )
-
-    try {
-        if (-not $Task.Wait($WaitMs)) {
-            return "<task did not complete within ${WaitMs}ms>"
-        }
-
-        return $Task.Result
-    } catch {
-        return "Failed to read task result: $($_.Exception.Message)"
-    }
-}
-
-function Write-McpDiagnostics {
-    param(
-        [string]$Reason,
-        [string]$Stdout,
-        [string]$Stderr
-    )
-
-    Write-Host "===== MCP diagnostics: $Reason ====="
-
-    if ($null -ne $process) {
-        Write-Host "HasExited: $($process.HasExited)"
-
-        if ($process.HasExited) {
-            Write-Host "ExitCode: $($process.ExitCode)"
-        } else {
-            Write-Host "MCP process is still running."
-        }
-    }
-
-    Write-Host "===== MCP stdout captured ====="
-    if ([string]::IsNullOrWhiteSpace($Stdout)) {
-        Write-Host "<empty>"
-    } else {
-        Write-Host $Stdout
-    }
-
-    Write-Host "===== MCP stderr captured ====="
-    if ([string]::IsNullOrWhiteSpace($Stderr)) {
-        Write-Host "<empty>"
-    } else {
-        Write-Host $Stderr
-    }
-}
+$session = @($initialize.Headers['Mcp-Session-Id'])[0]
+if ($session) { $headers['Mcp-Session-Id'] = $session }
 
 try {
-    if (-not $process.Start()) {
-        throw "Failed to start MCP Server process."
+    $serverInfo = Get-McpResult $initialize 1
+    $headers['MCP-Protocol-Version'] = $serverInfo.protocolVersion
+    Invoke-McpMessage @{ jsonrpc = '2.0'; method = 'notifications/initialized' } | Out-Null
+
+    $toolList = Get-McpResult (Invoke-McpMessage @{ jsonrpc = '2.0'; id = 2; method = 'tools/list' }) 2
+    $expected = @('import_file', 'record_purchase', 'compare_price', 'search_purchase_records', 'get_inventory', 'generate_report')
+    $toolNames = @($toolList.tools | ForEach-Object { $_.name })
+    if ($toolNames.Count -ne $expected.Count -or (Compare-Object $expected $toolNames)) {
+        throw "Unexpected tool list: $($toolNames -join ', ')"
     }
 
-    $stdoutTask = $process.StandardOutput.ReadToEndAsync()
-    $stderrTask = $process.StandardError.ReadToEndAsync()
-
-    $process.StandardInput.Write($inputText)
-    $process.StandardInput.Flush()
-    $process.StandardInput.Close()
-
-    $exited = $process.WaitForExit($TimeoutMs)
-
-    if (-not $exited) {
-        Stop-McpProcess
-    }
-
-    $stdout = Wait-TaskResult -Task $stdoutTask -WaitMs 5000
-    $stderr = Wait-TaskResult -Task $stderrTask -WaitMs 5000
-
-    if (-not $exited) {
-        Write-McpDiagnostics -Reason "MCP process did not exit before timeout" -Stdout $stdout -Stderr $stderr
-    }
-
-    $jsonLines = @($stdout -split "`r?`n" | Where-Object {
-        -not [string]::IsNullOrWhiteSpace($_)
-    })
-
-    if ($jsonLines.Count -eq 0) {
-        Write-McpDiagnostics -Reason "no stdout JSON-RPC response" -Stdout $stdout -Stderr $stderr
-        throw "No JSON-RPC response found from MCP Server."
-    }
-
-    $responses = @()
-
-    foreach ($line in $jsonLines) {
-        try {
-            $responses += ($line | ConvertFrom-Json)
-        } catch {
-            Write-McpDiagnostics -Reason "non-json stdout" -Stdout $stdout -Stderr $stderr
-            throw "MCP server wrote non-JSON stdout line: $line"
+    if ($NormalizedName) {
+        $inventory = Get-McpResult (Invoke-McpMessage @{
+            jsonrpc = '2.0'
+            id = 3
+            method = 'tools/call'
+            params = @{ name = 'get_inventory'; arguments = @{ normalizedName = $NormalizedName } }
+        }) 3
+        if ($inventory.isError) { throw "get_inventory failed: $($inventory.content[0].text)" }
+        $summary = $inventory.structuredContent
+        if ($summary.normalizedName -ne $NormalizedName) {
+            throw 'get_inventory did not return the requested product.'
         }
-    }
-
-    $initializeResponse = $responses | Where-Object { $_.id -eq 1 } | Select-Object -First 1
-
-    if ($null -eq $initializeResponse) {
-        Write-McpDiagnostics -Reason "initialize response not found" -Stdout $stdout -Stderr $stderr
-        throw "initialize response not found."
-    }
-
-    if ($initializeResponse.error) {
-        Write-McpDiagnostics -Reason "initialize returned error" -Stdout $stdout -Stderr $stderr
-        throw "initialize returned error: $($initializeResponse.error | ConvertTo-Json -Compress -Depth 10)"
-    }
-
-    if ($null -eq $initializeResponse.result) {
-        Write-McpDiagnostics -Reason "initialize response missing result" -Stdout $stdout -Stderr $stderr
-        throw "initialize response did not include result."
-    }
-
-    $toolsResponse = $responses | Where-Object { $_.id -eq 2 } | Select-Object -First 1
-
-    if ($null -eq $toolsResponse) {
-        Write-McpDiagnostics -Reason "tools/list response not found" -Stdout $stdout -Stderr $stderr
-        throw "tools/list response not found."
-    }
-
-    if ($toolsResponse.error) {
-        Write-McpDiagnostics -Reason "tools/list returned error" -Stdout $stdout -Stderr $stderr
-        throw "tools/list returned error: $($toolsResponse.error | ConvertTo-Json -Compress -Depth 10)"
-    }
-
-    if ($null -eq $toolsResponse.result) {
-        Write-McpDiagnostics -Reason "tools/list response missing result" -Stdout $stdout -Stderr $stderr
-        throw "tools/list response did not include result."
-    }
-
-    $tools = @($toolsResponse.result.tools)
-    $toolNames = @($tools | ForEach-Object { $_.name })
-
-    foreach ($expectedTool in @("import_file", "record_purchase", "compare_price", "search_purchase_records", "generate_report")) {
-        if ($toolNames -notcontains $expectedTool) {
-            throw "tools/list missing tool: $expectedTool"
+        foreach ($field in @('tracked', 'estimatedQuantity', 'unit', 'remainingDays', 'depletionDate', 'reminderDate')) {
+            if ($null -eq $summary.PSObject.Properties[$field]) {
+                throw "get_inventory omitted the $field field."
+            }
         }
-    }
-
-    function Find-Tool {
-        param(
-            [Parameter(Mandatory = $true)]
-            [string]$Name
-        )
-
-        $tool = $tools | Where-Object { $_.name -eq $Name } | Select-Object -First 1
-
-        if ($null -eq $tool) {
-            throw "tools/list missing tool: $Name"
-        }
-
-        return $tool
+        $summary | ConvertTo-Json -Depth 10
     }
 
     Write-Host "MCP smoke test passed. Tools: $($toolNames -join ', ')"
-    exit 0
 } finally {
-    Stop-McpProcess
+    if ($session) {
+        Invoke-WebRequest -Uri $McpUrl -Method Delete -Headers $headers -TimeoutSec $TimeoutSeconds -UseBasicParsing | Out-Null
+    }
 }

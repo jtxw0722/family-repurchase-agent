@@ -6,7 +6,7 @@ import java.util.*;
 
 /**
  * @Author: jtxw
- * @Date: 2026/11/18 22:20:17
+ * @Date: 2026/11/19 20:17:19
  * @Description: 库存基础设施仓储，仅写库存扩展表，只读现有归一化规则和购买明细
  */
 @Repository
@@ -30,6 +30,21 @@ public class InventoryRepository {
     public Map<String, Object> product(long productId) {
         return products().stream().filter(p -> ((Number) p.get("id")).longValue() == productId)
                 .findFirst().orElseThrow(() -> new IllegalArgumentException("请选择已启用的归一化商品"));
+    }
+
+    /**
+     * 按规范名称查找商品及其库存档案标识，保留存在规则但未建档的商品。
+     *
+     * @param normalizedName 规则库中的完整归一化名称，非空
+     * @return 商品标识和单位；未建档时库存 ID 为空，未匹配到名称时返回空结果
+     */
+    public Optional<Map<String, Object>> findProductByNormalizedName(String normalizedName) {
+        return jdbc.queryForList("""
+                SELECT r.normalized_name, r.standard_unit, i.id AS inventory_id
+                FROM normalization_rules r
+                LEFT JOIN inventory_items i ON i.normalized_product_id = r.id
+                WHERE r.normalized_name = ?
+                """, normalizedName).stream().findFirst();
     }
 
     /**

@@ -2,7 +2,7 @@
 
 本文定义 Family Repurchase Agent 当前版本暴露给 Agent Host 的 **MCP tools 契约**。
 
-Family Repurchase Agent 的标准工具出口是 Java MCP stdio Server。Claude Code、Codex、OpenClaw 等 Agent Host 应通过 MCP Server 调用工具，而不是直接访问 SQLite、Repository、Domain Service 或 Spring Boot REST endpoint。
+Family Repurchase Agent 在主应用内通过 Streamable HTTP 的 `/mcp` 暴露工具。Claude Code、Codex、OpenClaw 等 MCP 客户端通过该入口发现并调用工具。
 
 当前 MCP tools：
 
@@ -10,6 +10,7 @@ Family Repurchase Agent 的标准工具出口是 Java MCP stdio Server。Claude 
 * `record_purchase`
 * `compare_price`
 * `search_purchase_records`
+* `get_inventory`
 * `generate_report`
 
 本文重点说明：
@@ -22,7 +23,7 @@ Family Repurchase Agent 的标准工具出口是 Java MCP stdio Server。Claude 
 * Agent Host 输出要求
 * 当前错误形态与后续建议错误码
 
-Spring Boot REST Tool API 是当前 MCP Server 的后端实现映射，不作为 Agent Host 的直接调用契约。REST endpoint 可以用于本地调试和分层排障，但 Agent Host 不应依赖 REST endpoint。
+MCP 和 REST 各自接收请求，并调用同一套 Spring Boot 应用服务。下文列出的 REST 路径可用于排障和对照响应。
 
 ---
 
@@ -33,7 +34,7 @@ Spring Boot REST Tool API 是当前 MCP Server 的后端实现映射，不作为
 MCP tool 成功时返回：
 
 * `content`：面向 LLM / 用户可读的 JSON 文本；
-* `structuredContent`：MCP tool 的主结构化输出对象。当前实现中，该对象由 Spring Boot 后端计算后经 MCP Server 透传；
+* `structuredContent`：MCP tool 的主结构化输出对象。字段值来自对应应用服务；
 * `isError = false`。
 
 Agent Host 应优先基于 `structuredContent` 理解结果，不应只解析自然语言文本。
@@ -85,7 +86,7 @@ Agent Host 应遵守以下原则：
 
 ### 2.2 当前实现映射
 
-当前 MCP Server 内部转发到 Spring Boot REST Tool API：
+工具与以下 REST 接口共用应用服务：
 
 ```text
 POST /api/tools/import-file
@@ -101,7 +102,7 @@ import_file
 
 | 字段         | 类型     | 必填 | 说明                  |
 | ---------- | ------ | -: | ------------------- |
-| `filePath` | string |  是 | 本地 CSV / Excel 文件路径 |
+| `filePath` | string |  是 | 运行 Spring Boot 的主机上的 CSV / Excel 文件路径 |
 | `owner`    | string |  否 | 订单归属人，用于溯源和重复检测辅助；为空时由后端按导入规则处理 |
 
 示例：
@@ -121,7 +122,7 @@ import_file
 * 文件真实存在；
 * 指向普通文件；
 * 文件扩展名为 `.csv`、`.xlsx` 或 `.xls`；
-* 文件位于 `FAMILY_AGENT_IMPORT_ALLOWED_DIRS` 配置的安全导入目录内。
+* 文件位于应用的允许导入目录内。默认允许工作目录下的 `examples`、`data/imports` 和 `imports`，可通过 `FAMILY_AGENT_IMPORT_ALLOWED_DIRS` 指定。
 
 ### 2.6 structuredContent
 
@@ -169,7 +170,6 @@ import_file
 | 文件不在允许目录      | `filePath is outside allowed import directories`       | `file_path_not_allowed`    |
 | 不是普通文件        | `filePath must be a file`                              | `invalid_file_path`        |
 | 文件类型不支持       | `filePath must be a CSV or Excel file`                 | `unsupported_file_type`    |
-| 后端不可用         | `Failed to connect to Family Repurchase Agent backend` | `backend_unavailable`      |
 
 ---
 
@@ -187,7 +187,7 @@ import_file
 
 ### 3.2 当前实现映射
 
-当前 MCP Server 内部转发到 Spring Boot REST Tool API：
+工具与以下 REST 接口共用应用服务：
 
 ```text
 POST /api/tools/compare-price
@@ -444,7 +444,6 @@ Agent Host 可以引用 evidence 总结判断依据，但面向公开展示时�
 | `price` 不是正数     | `price must be a positive number`                      | `invalid_price`       |
 | `quantity` 不是正数  | `quantity must be a positive number`                   | `invalid_quantity`    |
 | `unit` 为空        | `unit must be a non-empty string`                      | `invalid_unit`        |
-| 后端不可用            | `Failed to connect to Family Repurchase Agent backend` | `backend_unavailable` |
 
 ---
 
@@ -453,6 +452,8 @@ Agent Host 可以引用 evidence 总结判断依据，但面向公开展示时�
 按关键词检索原始历史购买记录，用于排查 `compare_price` 无可靠基线、商品归一化遗漏、历史样本来源或订单明细。
 
 该工具返回原始订单样本，不生成可靠价格基线，也不能直接替代 `compare_price` 的价格判断。`owner` 只是订单归属过滤条件；不传、空字符串或 null 时检索全家庭原始记录。
+
+可用可选参数 `productKeyword` 将品牌和商品分开匹配。例如查询鲜朗猫粮时传 `{"keyword":"鲜朗","productKeyword":"猫粮","limit":1}`。两个关键词都须命中同一条记录。回答匹配的购买记录数时读取 `matchedCount`，其值不受 `limit` 影响。
 
 `scope = FAMILY` 表示全家庭原始记录检索范围；`scope = OWNER` 表示指定订单归属人的原始记录检索范围。二者都不是价格基准范围。
 
@@ -468,7 +469,7 @@ Agent Host 可以引用 evidence 总结判断依据，但面向公开展示时�
 
 ### 5.2 当前实现映射
 
-当前 MCP Server 内部转发到 Spring Boot REST Tool API：
+工具与以下 REST 接口共用应用服务：
 
 ```text
 POST /api/tools/generate-report
@@ -547,7 +548,6 @@ generate_report
 | `month` 为空 | `month must be a non-empty string`                     | `invalid_month`        |
 | 月份格式非法     | 由后端报告服务或校验逻辑返回                                         | `invalid_month_format` |
 | 报告写入失败     | 文件写入异常                                                 | `report_write_failed`  |
-| 后端不可用      | `Failed to connect to Family Repurchase Agent backend` | `backend_unavailable`  |
 
 ---
 
@@ -636,6 +636,27 @@ Agent Host 最终回复用户时，应遵守以下要求。
 * 报告文件路径。
 
 ---
+
+## 7. Tool: `get_inventory`
+
+按规则库中的完整归一化名称查询一个商品的家庭库存。此工具只读，不更新库存、预测缓存或消耗速度分段。
+
+```json
+{"normalizedName":"猫砂"}
+```
+
+必填字段 `normalizedName` 会去掉首尾空白。工具按完整名称匹配，不执行商品别名或关键词归一化。名称为空或规则库无匹配项时返回工具错误。
+
+| 返回字段 | 含义 |
+| --- | --- |
+| `normalizedName`、`tracked` | 归一化名称及是否已创建库存档案。规则存在但未建档时 `tracked=false`，数量和日期为空。 |
+| `estimatedQuantity`、`unit` | 今日预计库存及其单位。数量为空表示未知，数值为零才表示库存为零。 |
+| `remainingDays` | 剩余完整自然日数，无法计算时为空。 |
+| `depletionDate`、`reminderDate` | 预计耗尽日和原计划提醒日，采用上海自然日，格式为 `yyyy-MM-dd`。 |
+| `status`、`estimateSource`、`estimatePending` | 当前状态、选中的自动或人工估算来源、是否等待可靠的消耗速度。 |
+| `snoozedUntil` | 设置的延后提醒日期，未设置时为空。是否正在延后以 `status` 为准。 |
+
+工具与 `POST /api/inventory/lookup` 共用库存查询服务。Agent Host 使用 `structuredContent` 回答时，应保留单位、未知状态及延后提醒信息。
 
 ## 当前限制
 

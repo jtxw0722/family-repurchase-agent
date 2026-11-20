@@ -1,11 +1,12 @@
 package com.jtxw.familyagent.infrastructure.llm;
 
+import java.util.List;
 import java.util.function.Consumer;
 
 /**
  * @Author: jtxw
- * @Date: 2026/11/19 17:52:58
- * @Description: 通用大模型客户端抽象，负责发送结构化聊天请求并返回供应商无关的文本响应
+ * @Date: 2026/11/20 17:21:29
+ * @Description: 通用大模型客户端抽象，支持普通对话及包含本地工具调用的流式对话
  */
 public interface LlmClient {
     /**
@@ -27,5 +28,20 @@ public interface LlmClient {
      */
     default void streamChat(LlmRequest request, Consumer<String> onDelta) {
         onDelta.accept(chat(request).content());
+    }
+
+    /**
+     * 生成一个模型轮次并识别工具请求，工具本身由应用层调度。
+     *
+     * @param request 当前问题及已完成的历史问答
+     * @param tools 此轮提供给模型的工具定义，可为空列表
+     * @param exchanges 本次问题中已经完成的工具往返，按发生顺序排列
+     * @param onDelta 可见文本的接收器，非空
+     * @return 正常结束的模型消息，携带工具调用时可交给应用层执行
+     * @throws LlmException 当前客户端未实现工具流式调用或供应商请求失败
+     */
+    default LlmTool.Turn streamTurn(LlmRequest request, List<LlmTool> tools, List<LlmTool.Exchange> exchanges,
+                                   Consumer<String> onDelta) {
+        throw new LlmException("当前模型客户端不支持流式工具调用");
     }
 }

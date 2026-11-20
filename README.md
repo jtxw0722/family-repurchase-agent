@@ -30,7 +30,7 @@
 * 重复记录检测与手动录入防御
 * 购买记录溯源：`shopName`、`note`、`sourceText`
 * Markdown 复购品价格报告
-* REST Tool API / Java MCP stdio Server
+* REST Tool API 和内嵌 MCP Server，共用一个 Spring Boot JAR
 * Claude Code / Codex / OpenClaw 的 MCP 接入说明
 
 ---
@@ -45,7 +45,7 @@
 | 文件导入 | Apache Commons CSV / Apache POI |
 | 测试 | JUnit 5 |
 | 构建 | Maven |
-| Agent 集成 | Java MCP stdio Server / Claude Code / Codex / OpenClaw MCP Host |
+| Agent 集成 | Spring AI MCP Server / Streamable HTTP |
 
 ---
 ## 工程化与部署
@@ -54,12 +54,11 @@
 
 当前 Pipeline 覆盖：
 
-* 构建 Spring Boot 后端 jar
-* 构建 Java MCP stdio Server
-* 执行 MCP smoke test，验证 MCP Server 可启动、`initialize` 正常、`tools/list` 能返回核心工具
-* 将 Spring Boot jar 上传到轻量云服务器
-* 通过 systemd 重启后端服务
-* 可选将 MCP Server jar 发布到本机 runtime 目录，供 Claude Code / Codex / OpenClaw 等 Agent Host 使用
+* 构建包含网页、REST API 与 MCP Server 的 Spring Boot JAR
+* 将应用 JAR 上传到轻量云服务器
+* 通过 systemd 重启应用服务
+
+GitHub Actions 会启动同一份 JAR，验证 MCP 握手、工具列表和库存工具。
 
 部署方案采用本地 Jenkins + 远程轻量服务器的方式：Jenkins 运行在 Windows 本地 PC，负责构建和发布；云服务器只运行 Spring Boot 后端，服务监听 `127.0.0.1:8080`，通过 SSH Tunnel 提供本地安全访问。
 
@@ -68,16 +67,18 @@
 ## 架构
 
 ```text
-Claude Code / Codex / OpenClaw
-        ↓
-Family Repurchase MCP Server
-        ↓
-Spring Boot REST Tool API
-        ↓
-Application Service / Domain / SQLite
+网页 / API 客户端          MCP 客户端
+        ↓                     ↓
+┌────────────────── Spring Boot ──────────────────┐
+│   前端静态资源和 REST /api/...    MCP /mcp        │
+│                ↓                   ↓             │
+│           Application Service / Domain          │
+│                       ↓                          │
+│                     SQLite                       │
+└──────────────────────────────────────────────────┘
 ```
 
-Spring Boot 后端负责业务规则和本地数据处理。Java MCP Server 是统一的 Agent Host 工具出口。Agent Host 不应直接访问 SQLite、Repository 或 Domain Service，也不应绕过后端业务规则自行计算价格结论。
+REST 和 MCP 各自处理协议和参数校验，然后在同一进程调用同一套应用服务与 SQLite。MCP 工具按业务用例显式注册。
 
 REST Tool API 仍作为后端内部工具入口保留：
 
@@ -147,7 +148,14 @@ http://localhost:8080/swagger-ui.html
 
 在服务端环境变量或工作目录下的 `.env` 中填写 `FAMILY_AGENT_ASSISTANT_BASE_URL`、`FAMILY_AGENT_ASSISTANT_MODEL` 和 `FAMILY_AGENT_ASSISTANT_API_KEY`，重启应用后打开 `http://localhost:8080/repurchase-demo/index.html` 即可进入复购助手首页。切换到其他功能页后，可以通过右下角的浮球展开或收起同一个会话；点击顶部品牌区可返回首页。Base URL 填写模型服务的基础地址，应用会拼接 `/chat/completions`。
 
-网页通过 `POST /api/assistant/chat/stream` 提交问题和最近四轮问答，服务端使用模型的 Chat Completions 流式接口，网页逐段显示 Markdown 回复。对话在当前页面内保留。家庭库存、历史比价和购买记录在各自的功能页查询。
+网页通过 `POST /api/assistant/chat/stream` 提交问题和最近四轮问答，模型需支持 Chat Completions 的流式函数调用。聊天复用应用的全部六个 MCP 工具，支持查库存、比价、查购买记录、录入购买、导入文件和生成月报。聊天消息及回答所需的工具结果会发送给配置的模型。
+
+- 「我买过几次鲜朗猫粮？」按品牌和商品检索原始购买记录，以总匹配条数回答。
+- 「猫砂 49.9 元 10 公斤，够用到周末吗？要不要现在买？」查询库存和历史比价。
+- 「帮我记一笔，猫砂 49.9 元 10 公斤」先预览，点击「确认录入」后保存。
+- 点击「上传截图」，选择已购买的订单截图。助手优先使用聊天模型识别，识别调用失败时走原有订单截图流程。核对商品、实付金额、总量、单位和购买日期后，点击「确认保存并同步库存」。待复核或疑似重复的明细按既有规则保留为待复核记录。
+- 「导入 examples/sample_orders.csv」核对路径后点击「确认导入」。路径相对于服务端工作目录，并受导入目录配置限制。
+- 「生成 2026 年 5 月的复购报告」在服务端生成 Markdown 报告，聊天显示报告路径和统计摘要。
 
 首页历史价格看板按品类展示归一化商品的最低、中位和最近购买单价，使用规则标准单位下的有效人民币样本。补货看板沿用库存模块的提醒日期和延后设置，分为「马上需要补货」和「需要补货」。
 
@@ -348,7 +356,7 @@ curl -X POST "http://localhost:8080/api/tools/generate-report" `
 
 ## MCP / Agent 集成
 
-Family Repurchase Agent 通过 Java MCP stdio Server 暴露工具能力。Claude Code、Codex、OpenClaw 等 Agent Host 应通过 MCP 连接本项目，而不是直接访问数据库或绕过后端业务规则。
+应用启动后，支持 Streamable HTTP 的 MCP 客户端可连接 `http://127.0.0.1:8080/mcp`。连接配置与测试方式见 [MCP 客户端接入](docs/mcp-clients.md)。
 
 当前 MCP tools：
 
@@ -358,6 +366,7 @@ Family Repurchase Agent 通过 Java MCP stdio Server 暴露工具能力。Claude
 | `record_purchase` | 录入手动购买记录或自然语言抽取后的结构化购买记录 | “记录一下，我在京东买了猫砂2.5kg*8，花了178.65元” |
 | `compare_price` | 不传 price / quantity / unit 时查询全家庭历史价格基准线；同时传入三者时返回与全家庭价格基准线的比较结果 | “猫砂历史最低价是多少？” / “猫砂 10.3 元 5kg 值得买吗？” |
 | `search_purchase_records` | 按关键词检索原始购买记录；owner 仅是订单归属过滤条件，不生成价格基线 | “查一下我之前买过哪些猫砂” |
+| `get_inventory` | 按完整归一化名称查询预计库存、剩余天数、耗尽日期与提醒日期 | “家里的猫砂还能用几天？” |
 | `generate_report` | 生成指定月份的本地 Markdown 价格报告 | “生成 2026-05 的复购品报告” |
 
 工具选择建议：
@@ -369,23 +378,8 @@ Family Repurchase Agent 通过 Java MCP stdio Server 暴露工具能力。Claude
 | 判断当前价格是否值得买 | `compare_price` |
 | 查询历史最低价 / 中位价 / 平均价 / 价格基准线 | `compare_price`（只传 productName） |
 | 查询具体购买记录 / 排查历史样本来源 | `search_purchase_records` |
+| 查询预计库存和补货时间 | `get_inventory`（传入 `normalizedName`） |
 | 生成月度报告 | `generate_report` |
-
-调用链路：
-
-```text
-Claude Code / Codex / OpenClaw
-        ↓
-Family Repurchase MCP Server
-        ↓
-Spring Boot REST Tool API
-        ↓
-Application Service / Domain / SQLite
-```
-
-MCP Inspector 仅用于本地调试 MCP Server，不是最终使用入口。
-
----
 
 ## 项目结构
 
@@ -394,19 +388,17 @@ src/main/java/com/jtxw/familyagent/
 ├── application/        # 应用服务
 ├── domain/             # 领域模型与规则
 ├── infrastructure/     # SQLite、导入器、报告输出
-└── interfaces/         # REST API
+└── interfaces/         # REST 与 MCP 协议入口
 
-adapters/
-├── mcp/                # Java MCP stdio Server
-├── openclaw/           # OpenClaw MCP 接入说明、示例配置和注册脚本
-├── claude-code/        # Claude Code MCP 接入说明
-└── codex/              # Codex MCP 接入说明和 Skill
+src/main/resources/static/repurchase-demo/  # 内置网页
 
 docs/
+├── mcp-clients.md      # MCP 客户端配置与调试
 └── tool_contract.md    # MCP tools 契约说明
 
 scripts/
-└── inspect-mcp.ps1     # MCP Inspector 本地调试脚本
+├── inspect-mcp.ps1     # MCP Inspector 本地调试脚本
+└── smoke-test-mcp.ps1  # MCP 握手与工具冒烟测试
 
 assets/screenshots/     # Agent Host 调用 MCP tools 的示例截图
 examples/               # 合成示例数据
@@ -414,9 +406,7 @@ examples/               # 合成示例数据
 
 适配器文档：
 
-- [Agent Host Integration](adapters/README.md)
-- [MCP Java Server](adapters/mcp/family-repurchase-mcp-java-server/README.md)
-- [OpenClaw MCP Integration](adapters/openclaw/README.md)
+- [MCP 客户端接入](docs/mcp-clients.md)
 - [Tool Contract](docs/tool_contract.md)
 
 ---
@@ -452,7 +442,7 @@ Family Repurchase Agent 默认本地运行。
 
 - Local-first：购买记录默认保存在本机，避免上传家庭消费数据。
 - SQLite：项目面向单人 / 单家庭使用，SQLite 足以支撑本地历史样本查询。
-- 独立 MCP Server：MCP 只做协议适配和转发，业务规则保留在 Spring Boot 后端。
+- 内嵌 MCP Server 与 REST 共用应用服务，库存和价格规则集中在业务层维护。
 - 工具计算优先：LLM 负责理解意图和解释结果，价格判断由后端基于历史样本计算。
 - 价格判断阈值当前采用可配置的启发式 MVP 规则：当前单价低于历史最低价，或低于历史中位价一定比例时判断为好价；明显高于历史中位价时判断为偏贵。具体阈值和工具返回契约见 [Tool Contract](docs/tool_contract.md)。
 - 自然语言录入：用于补足京东、拼多多、线下超市等不方便导出订单的平台。LLM 只负责从自然语言中抽取结构化字段，后端负责最终校验和入库决策。

@@ -3,13 +3,14 @@ package com.jtxw.familyagent.interfaces.rest;
 import com.jtxw.familyagent.application.InventoryApplicationService;
 import com.jtxw.familyagent.application.InventoryCommand;
 import com.jtxw.familyagent.application.InventoryReceiptCommand;
+import com.jtxw.familyagent.domain.model.InventoryLookupResult;
 import com.jtxw.familyagent.domain.model.ReplenishmentOverviewItem;
 import org.springframework.web.bind.annotation.*;
 import java.util.*;
 
 /**
  * @Author: jtxw
- * @Date: 2026/11/19 19:39:30
+ * @Date: 2026/11/19 20:17:19
  * @Description: 库存REST适配器，接收库存命令并转换响应，不访问购买仓储或承担领域计算
  */
 @RestController
@@ -37,6 +38,27 @@ public class InventoryController {
     @GetMapping("/replenishment-overview")
     public List<ReplenishmentOverviewItem> replenishmentOverview() {
         return service.replenishmentOverview();
+    }
+
+    /**
+     * 通过 REST 查询特定归一化商品的预计库存和提醒日期，复用 MCP 工具使用的库存查询用例。
+     *
+     * @param request 包含归一化名称的查询参数
+     * @return 商品库存摘要，读取时不落盘库量或消耗速度
+     * @throws IllegalArgumentException 商品名称为空或未匹配归一化规则时抛出
+     */
+    @PostMapping("/lookup")
+    public InventoryLookupResult lookup(@RequestBody LookupRequest request) {
+        return service.lookup(request.normalizedName());
+    }
+
+    /**
+     * @Author: jtxw
+     * @Date: 2026/11/19 20:17:19
+     * @Description: 库存查询 REST 请求，承载用于匹配库存档案的商品名称
+     * @param normalizedName 规则库中的完整归一化名称，不能为空
+     */
+    public record LookupRequest(String normalizedName) {
     }
 
     /** @param id 库存ID @return 商品详情，刷新自动估算；不存在抛参数异常 */

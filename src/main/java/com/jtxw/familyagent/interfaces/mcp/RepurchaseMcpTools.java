@@ -1,101 +1,145 @@
-package com.jtxw.familyagent.mcp;
+package com.jtxw.familyagent.interfaces.mcp;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import io.modelcontextprotocol.json.McpJsonMapper;
-import io.modelcontextprotocol.json.jackson2.JacksonMcpJsonMapper;
-import io.modelcontextprotocol.server.McpServer;
+import com.jtxw.familyagent.application.ImportApplicationService;
+import com.jtxw.familyagent.application.InventoryApplicationService;
+import com.jtxw.familyagent.application.PriceAnalysisApplicationService;
+import com.jtxw.familyagent.application.PurchaseRecordSearchService;
+import com.jtxw.familyagent.application.RecordPurchaseApplicationService;
+import com.jtxw.familyagent.application.ReportApplicationService;
+import com.jtxw.familyagent.interfaces.rest.request.ComparePriceRequest;
+import com.jtxw.familyagent.interfaces.rest.request.GenerateReportRequest;
+import com.jtxw.familyagent.interfaces.rest.request.ImportFileRequest;
+import com.jtxw.familyagent.interfaces.rest.request.RecordPurchaseRequest;
+import com.jtxw.familyagent.interfaces.rest.request.SearchPurchaseRecordsRequest;
 import io.modelcontextprotocol.server.McpServerFeatures;
-import io.modelcontextprotocol.server.McpSyncServer;
 import io.modelcontextprotocol.server.McpSyncServerExchange;
-import io.modelcontextprotocol.server.transport.StdioServerTransportProvider;
 import io.modelcontextprotocol.spec.McpSchema;
+import jakarta.validation.Validator;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
 
-import java.io.IOException;
-import java.io.InputStream;
+import java.io.File;
 import java.math.BigDecimal;
+import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CountDownLatch;
 
 /**
  * @Author: jtxw
- * @Date: 2026/06/15 09:30:00
- * @Description: Family Repurchase Agent Java MCP stdio Server 启动入口，负责暴露统一价格分析和订单工具能力。
+ * @Date: 2026/11/20 17:32:01
+ * @Description: Spring Boot 内嵌 MCP 协议适配器，负责注册工具、校验参数并调用同进程的复购应用服务
  */
-public class FamilyRepurchaseMcpServerApplication {
-    private static final String SERVER_NAME = "family-repurchase-agent";
-    private static final String SERVER_VERSION = resolveVersion();
+@Configuration(proxyBeanMethods = false)
+public class RepurchaseMcpTools {
+    /** 未指定目录配置时允许导入的本地目录，均相对于应用工作目录。 */
+    private static final List<String> DEFAULT_IMPORT_DIRS = List.of("examples", "data/imports", "imports");
 
+    /** 与 REST 共用的 JSON 序列化配置，非空。 */
     private final ObjectMapper objectMapper;
-    private final FamilyAgentRestClient restClient;
+    /** 应用请求参数校验器，非空。 */
+    private final Validator validator;
+    /** 限制 MCP 导入路径的文件校验器，非空。 */
     private final ImportFilePathValidator importFilePathValidator;
+    /** 订单导入用例，非空。 */
+    private final ImportApplicationService importService;
+    /** 手动记录购买用例，非空。 */
+    private final RecordPurchaseApplicationService purchaseService;
+    /** 价格判断用例，非空。 */
+    private final PriceAnalysisApplicationService priceService;
+    /** 原始购买记录检索用例，非空。 */
+    private final PurchaseRecordSearchService searchService;
+    /** 库存与提醒查询用例，非空。 */
+    private final InventoryApplicationService inventoryService;
+    /** 报告生成用例，非空。 */
+    private final ReportApplicationService reportService;
 
-    public FamilyRepurchaseMcpServerApplication(ObjectMapper objectMapper,
-                                                FamilyAgentRestClient restClient,
-                                                ImportFilePathValidator importFilePathValidator) {
+    /**
+     * 创建 MCP 工具适配器，注册依赖均由主应用注入。
+     *
+     * @param objectMapper 主应用 JSON 转换器
+     * @param validator 请求参数校验器
+     * @param importAllowedDirs 可导入目录，使用平台路径分隔符，留空时使用默认目录
+     * @param importService 订单导入用例
+     * @param purchaseService 手动购买记录用例
+     * @param priceService 价格比较用例
+     * @param searchService 原始购买记录检索用例
+     * @param inventoryService 库存查询用例
+     * @param reportService 报告生成用例
+     */
+    public RepurchaseMcpTools(ObjectMapper objectMapper, Validator validator,
+                             @Value("${family-agent.mcp.import-allowed-dirs:}") String importAllowedDirs,
+                             ImportApplicationService importService, RecordPurchaseApplicationService purchaseService,
+                             PriceAnalysisApplicationService priceService, PurchaseRecordSearchService searchService,
+                             InventoryApplicationService inventoryService, ReportApplicationService reportService) {
         this.objectMapper = objectMapper;
-        this.restClient = restClient;
-        this.importFilePathValidator = importFilePathValidator;
+        this.validator = validator;
+        List<String> allowedDirs = importAllowedDirs.isBlank() ? DEFAULT_IMPORT_DIRS
+                : Arrays.stream(importAllowedDirs.split(File.pathSeparator)).map(String::trim)
+                        .filter(directory -> !directory.isBlank()).toList();
+        this.importFilePathValidator = new ImportFilePathValidator(allowedDirs.stream().map(Path::of)
+                .map(path -> path.toAbsolutePath().normalize()).toList());
+        this.importService = importService;
+        this.purchaseService = purchaseService;
+        this.priceService = priceService;
+        this.searchService = searchService;
+        this.inventoryService = inventoryService;
+        this.reportService = reportService;
     }
 
     /**
-     * 读取 Jar Manifest 中的 Implementation-Version。
+     * 将项目的六个工具注册到 Spring AI Streamable HTTP Server。
      *
-     * <p>本地 IDE 运行时通常读取不到版本号，此时返回 dev；打包运行时由 Maven 写入真实版本。</p>
-     *
-     * @return 应用版本号
+     * @return MCP 同步工具定义列表
      */
-    private static String resolveVersion() {
-        Package currentPackage = FamilyRepurchaseMcpServerApplication.class.getPackage();
-        if (currentPackage == null) {
-            return "dev";
-        }
-        String version = currentPackage.getImplementationVersion();
-        return version == null || version.isBlank() ? "dev" : version;
+    @Bean
+    public List<McpServerFeatures.SyncToolSpecification> repurchaseToolSpecifications() {
+        return List.of(importFileTool(), recordPurchaseTool(), comparePriceTool(), searchPurchaseRecordsTool(),
+                getInventoryTool(), generateReportTool());
     }
 
-    public static void main(String[] args) {
-        ObjectMapper objectMapper = new ObjectMapper();
-        McpJsonMapper mcpJsonMapper = new JacksonMcpJsonMapper(objectMapper);
-        AppConfig config = AppConfig.fromEnv(System.getenv());
-        FamilyRepurchaseMcpServerApplication application = new FamilyRepurchaseMcpServerApplication(
-                objectMapper,
-                new FamilyAgentRestClient(config.apiBaseUri(), objectMapper),
-                new ImportFilePathValidator(config.importAllowedDirs())
-        );
+    /**
+     * 复用 REST 入口的参数约束，转换完毕后由工具方法调用应用服务。
+     *
+     * @param arguments 按工具 Schema 清洗的输入字段
+     * @param requestType 共用的接口请求类型
+     * @param <T> 请求泛型
+     * @return 校验通过的请求对象
+     * @throws ToolExecutionException 参数不满足接口约束时抛出
+     */
+    private <T> T validatedRequest(Map<String, Object> arguments, Class<T> requestType) {
+        T request = objectMapper.convertValue(arguments, requestType);
+        var violations = validator.validate(request);
+        if (!violations.isEmpty()) {
+            String message = violations.stream()
+                    .map(violation -> violation.getPropertyPath() + " " + violation.getMessage())
+                    .sorted().findFirst().orElseThrow();
+            throw new ToolExecutionException(message);
+        }
+        return request;
+    }
 
-        EofAwareInputStream inputStream = new EofAwareInputStream(System.in);
-        StdioServerTransportProvider transportProvider = new StdioServerTransportProvider(mcpJsonMapper, inputStream, System.out);
-        McpSyncServer server = McpServer.sync(transportProvider)
-                .serverInfo(SERVER_NAME, SERVER_VERSION)
-                .instructions("""
-                        该 MCP Server 暴露本地家庭复购品价格决策工具。
-                        价格计算、历史价格对比和购买记录判断均由本地 Spring Boot 后端完成。
-                        禁止使用这些工具访问电商网站、Cookie、浏览器会话或外部账号。
-                        import_file 工具只接受配置的安全导入目录下的文件。
-                        """)
-                .capabilities(McpSchema.ServerCapabilities.builder().tools(false).build())
-                .validateToolInputs(false)
-                .tools(
-                        application.importFileTool(),
-                        application.recordPurchaseTool(),
-                        application.comparePriceTool(),
-                        application.searchPurchaseRecordsTool(),
-                        application.generateReportTool()
-                )
-                .build();
-        inputStream.awaitEndOfInput();
-        waitForPendingMessages();
-        server.closeGracefully();
+    /**
+     * 构建与现有工具契约一致的输入对象 Schema。
+     *
+     * @param properties 允许的字段定义
+     * @param required 必填字段名称
+     * @return MCP SDK 使用的输入 Schema，禁止额外属性
+     */
+    private static McpSchema.JsonSchema inputSchema(Map<String, Object> properties, List<String> required) {
+        return new McpSchema.JsonSchema("object", properties, required, false, null, null);
     }
 
     /**
      * 定义本地订单文件导入 MCP tool。
      *
-     * <p>该工具只接收已配置安全目录下的 CSV 或 Excel 文件路径，并将导入请求转发给 Spring Boot 后端。
-     * 后端负责表头识别、金额分摊、商品归一化、规格解析、去重和待复核项生成。</p>
+     * <p>该工具只接收已配置安全目录下的 CSV 或 Excel 文件路径。
+     * 导入应用服务负责表头识别、金额分摊、商品归一化、规格解析、去重和待复核项生成。</p>
      *
      * <p>该工具不访问电商网站、浏览器 Cookie 或外部账号。</p>
      *
@@ -103,7 +147,7 @@ public class FamilyRepurchaseMcpServerApplication {
      */
     McpServerFeatures.SyncToolSpecification importFileTool() {
         return new McpServerFeatures.SyncToolSpecification(
-                McpSchema.Tool.builder("import_file")
+                McpSchema.Tool.builder().name("import_file")
                         .title("Import Order File")
                         .description("""
                                 导入本地订单文件，适合处理淘宝 / 京东 / 拼多多等平台导出的 CSV 或 Excel 历史订单。
@@ -112,7 +156,7 @@ public class FamilyRepurchaseMcpServerApplication {
                                 适用于批量沉淀历史样本，不适用于实时访问电商账号或读取浏览器数据。
                                 """)
                         .annotations(toolAnnotations("Import Order File", false, false, false))
-                        .inputSchema(objectSchema(
+                        .inputSchema(inputSchema(
                                 properties(
                                         property("filePath", stringSchema("本地 CSV 或 Excel 文件路径")),
                                         property("owner", stringSchema("订单归属人，可选，用于溯源和重复检测辅助"))
@@ -127,6 +171,7 @@ public class FamilyRepurchaseMcpServerApplication {
                                 property("message", stringSchema("导入结果说明"))
                         )))
                         .build(),
+                null,
                 this::handleImportFile
         );
     }
@@ -135,7 +180,7 @@ public class FamilyRepurchaseMcpServerApplication {
      * 定义结构化购买记录录入 MCP tool。
      *
      * <p>该工具用于接收已经由用户、LLM 或截图解析流程整理好的购买样本，
-     * 并转发给 Spring Boot 后端完成业务校验、商品归一化、重复检测、入库和复核项生成。</p>
+     * 并委托购买记录应用服务完成业务校验、商品归一化、重复检测、入库和复核项生成。</p>
      *
      * <p>调用方只负责提供商品名、价格、数量、单位等结构化字段；是否纳入价格基准、是否需要人工复核由后端确定性规则判断。</p>
      *
@@ -144,7 +189,7 @@ public class FamilyRepurchaseMcpServerApplication {
     McpServerFeatures.SyncToolSpecification recordPurchaseTool() {
         String title = "Record Purchase";
         return new McpServerFeatures.SyncToolSpecification(
-                McpSchema.Tool.builder("record_purchase")
+                McpSchema.Tool.builder().name("record_purchase")
                         .title(title)
                         .description("""
                                 录入已经结构化的购买样本，适合把用户手动确认的购买记录、截图解析结果或自然语言整理结果写入全家庭样本库。
@@ -153,7 +198,7 @@ public class FamilyRepurchaseMcpServerApplication {
                                 dryRun=true 时仅预览校验和归一化结果，dryRun=false 时才写入 purchase_records。
                                 """)
                         .annotations(toolAnnotations(title, false, false, false))
-                        .inputSchema(objectSchema(
+                        .inputSchema(inputSchema(
                                 properties(
                                         property("dryRun", booleanSchema("是否只预览不写入数据库")),
                                         property("records", arraySchema(recordPurchaseInputSchema()))
@@ -167,6 +212,7 @@ public class FamilyRepurchaseMcpServerApplication {
                                 property("records", arraySchema(recordPurchaseOutputSchema()))
                         )))
                         .build(),
+                null,
                 this::handleRecordPurchase
         );
     }
@@ -174,25 +220,27 @@ public class FamilyRepurchaseMcpServerApplication {
     /**
      * 定义原始购买记录关键词检索 MCP tool。
      *
-     * <p>该工具只转发到后端只读 REST 接口，返回原始订单样本，不生成价格基线。</p>
+     * <p>该工具调用同进程内的只读购买记录应用服务，返回原始订单样本，不生成价格基线。</p>
      *
      * @return search_purchase_records tool specification
      */
     McpServerFeatures.SyncToolSpecification searchPurchaseRecordsTool() {
         String title = "Search Purchase Records";
         return new McpServerFeatures.SyncToolSpecification(
-                McpSchema.Tool.builder("search_purchase_records")
+                McpSchema.Tool.builder().name("search_purchase_records")
                         .title(title)
                         .description("""
                                 按关键词检索原始历史购买记录，用于排查 compare_price 无可靠基线、商品归一化遗漏、历史样本来源或订单明细。
                                 该工具返回的是原始订单样本，不会生成标准价格基线，也不能直接替代 compare_price 的价格判断。
                                 owner 只是订单归属过滤条件；不传、空字符串或 null 时检索全家庭原始记录。
+                                按品牌与商品组合检索时拆成 keyword 和 productKeyword，例如“鲜朗猫粮”传“鲜朗”和“猫粮”。统计购买记录数使用 matchedCount。
                                 使用本工具回答时，应明确说明结果来自原始记录检索，可靠性低于已归一化的价格基线。
                                 """)
                         .annotations(toolAnnotations(title, true, false, true))
-                        .inputSchema(objectSchema(
+                        .inputSchema(inputSchema(
                                 properties(
                                         property("keyword", stringSchema("查询关键词，例如 猫砂；按原始商品名、SKU、分类和归一化名称检索")),
+                                        property("productKeyword", nullableStringSchema("可选商品词，与 keyword 同时匹配，例如 keyword=鲜朗 时传猫粮")),
                                         property("owner", nullableStringSchema("订单归属人过滤条件，可选；不传、空字符串或 null 时检索全家庭原始记录")),
                                         property("limit", integerSchema("可选返回条数；后端默认 20，最大 50")),
                                         property("fromDate", nullableStringSchema("可选开始日期，格式 yyyy-MM-dd")),
@@ -210,7 +258,47 @@ public class FamilyRepurchaseMcpServerApplication {
                                 property("warnings", arraySchema(stringSchema("风险提示，说明结果不是价格基线")))
                         )))
                         .build(),
+                null,
                 this::handleSearchPurchaseRecords
+        );
+    }
+
+    /**
+     * 注册按归一化名称查询家庭库存的纯查询 MCP 工具。
+     *
+     * @return 符合后端查询结构的 get_inventory 工具定义
+     */
+    McpServerFeatures.SyncToolSpecification getInventoryTool() {
+        String title = "Get Product Inventory";
+        return new McpServerFeatures.SyncToolSpecification(
+                McpSchema.Tool.builder().name("get_inventory")
+                        .title(title)
+                        .description("""
+                                按规则库中的完整归一化名称查询一个商品的预计库存、剩余完整天数、耗尽日期和提醒日期。
+                                例如查询猫砂，用 normalizedName=猫砂。名称不明确时向用户确认。
+                                tracked=false 表示尚未建立库存档案；空值表示未知或不可估算，只有明确返回 0 才表示库存为零。
+                                回复时保留单位、库存状态和延后提醒信息。日期采用上海自然日，只查询，不修改库存。
+                                """)
+                        .annotations(toolAnnotations(title, true, false, true))
+                        .inputSchema(inputSchema(properties(
+                                property("normalizedName", stringSchema("规则库中的完整归一化商品名称，例如 猫砂"))
+                        ), List.of("normalizedName")))
+                        .outputSchema(objectSchema(properties(
+                                property("normalizedName", stringSchema("归一化商品名称")),
+                                property("tracked", Map.of("type", "boolean", "description", "是否已建立库存档案")),
+                                property("estimatedQuantity", nullableNumberSchema("预计今日库存，单位由 unit 指定；未知时为空")),
+                                property("unit", nullableStringSchema("库存数量的计量单位")),
+                                property("remainingDays", nullableNumberSchema("剩余完整自然日数；未知时为空")),
+                                property("depletionDate", nullableStringSchema("预计耗尽日期，yyyy-MM-dd；未知时为空")),
+                                property("reminderDate", nullableStringSchema("原计划提醒日期，yyyy-MM-dd；未知时为空")),
+                                property("status", stringSchema("库存或补货状态")),
+                                property("estimateSource", nullableStringSchema("所选消耗来源，AUTO 自动估算，MANUAL 用户自定义")),
+                                property("estimatePending", Map.of("type", "boolean", "description", "是否等待可用的消耗速度")),
+                                property("snoozedUntil", nullableStringSchema("提醒延后至的日期，yyyy-MM-dd；未设置时为空"))
+                        )))
+                        .build(),
+                null,
+                this::handleGetInventory
         );
     }
 
@@ -220,13 +308,13 @@ public class FamilyRepurchaseMcpServerApplication {
      * <p>该工具是价格分析主入口，统一承载历史价格基线查询和当前价格比较两种模式。
      * 只传 productName 时返回 baseline_only 结果；同时传入 price、quantity、unit 时返回 compare 结果。</p>
      * <p>价格基线和判断结论均由 Spring Boot 后端基于本地历史样本和确定性规则生成；
-     * MCP Server 只负责参数校验、请求转发和结构化结果返回。</p>
+     * MCP Server 只负责参数校验、调用应用服务和返回结构化结果。</p>
      *
      * @return compare_price tool specification
      */
     McpServerFeatures.SyncToolSpecification comparePriceTool() {
         return new McpServerFeatures.SyncToolSpecification(
-                McpSchema.Tool.builder("compare_price")
+                McpSchema.Tool.builder().name("compare_price")
                         .title("Compare Product Price")
                         .description("""
                                 家庭复购品价格分析主工具。
@@ -235,7 +323,7 @@ public class FamilyRepurchaseMcpServerApplication {
                                 price、quantity、unit 必须同时提供或同时省略；默认价格基准、比价分析和规则维护均使用全家庭样本。
                                 """)
                         .annotations(toolAnnotations("Compare Product Price", true, false, true))
-                        .inputSchema(objectSchema(
+                        .inputSchema(inputSchema(
                                 properties(
                                         property("productName", stringSchema("商品名称")),
                                         property("price", numberSchema("当前总价或实付金额")),
@@ -282,6 +370,7 @@ public class FamilyRepurchaseMcpServerApplication {
                                 property("warnings", arraySchema(stringSchema("风险提示")))
                         )))
                         .build(),
+                null,
                 this::handleComparePrice
         );
     }
@@ -295,14 +384,14 @@ public class FamilyRepurchaseMcpServerApplication {
      */
     McpServerFeatures.SyncToolSpecification generateReportTool() {
         return new McpServerFeatures.SyncToolSpecification(
-                McpSchema.Tool.builder("generate_report")
+                McpSchema.Tool.builder().name("generate_report")
                         .title("Generate Repurchase Price Report")
                         .description("""
                                 生成指定月份的家庭复购品价格报告，汇总本地样本库中已纳入统计的购买记录、金额、待复核数量和价格分析结果。
                                 适合做阶段性复盘和留档，不用于实时比价；实时购买决策应优先使用 compare_price。
                                 """)
                         .annotations(toolAnnotations("Generate Repurchase Price Report", false, false, true))
-                        .inputSchema(objectSchema(
+                        .inputSchema(inputSchema(
                                 properties(property("month", stringSchema("报告月份，格式为 yyyy-MM"))),
                                 List.of("month")
                         ))
@@ -315,28 +404,43 @@ public class FamilyRepurchaseMcpServerApplication {
                                 property("message", stringSchema("报告生成结果说明"))
                         )))
                         .build(),
+                null,
                 this::handleGenerateReport
         );
     }
 
+    /**
+     * 校验本地文件路径并执行导入，成功导入将写入购买记录。
+     *
+     * @param exchange MCP 同步交换上下文
+     * @param request 文件路径和可选订单归属
+     * @return 导入批次摘要或校验错误
+     */
     private McpSchema.CallToolResult handleImportFile(McpSyncServerExchange exchange, McpSchema.CallToolRequest request) {
         try {
             Map<String, Object> args = arguments(request);
             ImportFilePathValidator.SafeImportFile safeFile = importFilePathValidator.validate(requireString(args, "filePath"));
 
-            // 校验使用绝对路径，请求仍传原始路径，保持与 Spring Boot 后端的相对路径行为兼容
+            // 将校验后的真实路径交给同进程的导入服务，沿用服务器目录白名单
             Map<String, Object> body = new LinkedHashMap<>();
-            body.put("filePath", safeFile.originalPath());
+            body.put("filePath", safeFile.resolvedPath().toString());
             String owner = optionalString(args, "owner");
             if (owner != null) {
                 body.put("owner", owner);
             }
-            return toolSuccess(restClient.postJson("/api/tools/import-file", body));
+            return toolSuccess(importService.importFile(validatedRequest(body, ImportFileRequest.class).toCommand()));
         } catch (Exception e) {
             return toolError(e);
         }
     }
 
+    /**
+     * 查询价格基线或比较当前报价，报价三项参数需要同时提供。
+     *
+     * @param exchange MCP 同步交换上下文
+     * @param request 商品名称和可选报价参数
+     * @return 价格基线、比价结果或校验错误
+     */
     private McpSchema.CallToolResult handleComparePrice(McpSyncServerExchange exchange, McpSchema.CallToolRequest request) {
         try {
             Map<String, Object> args = arguments(request);
@@ -353,19 +457,26 @@ public class FamilyRepurchaseMcpServerApplication {
                 body.put("quantity", requirePositiveNumber(args, "quantity"));
                 body.put("unit", requireString(args, "unit"));
             }
-            return toolSuccess(restClient.postJson("/api/tools/compare-price", body));
+            return toolSuccess(priceService.comparePrice(validatedRequest(body, ComparePriceRequest.class).toQuery()));
         } catch (Exception e) {
             return toolError(e);
         }
     }
 
+    /**
+     * 试算或写入手动购买记录，是否入库由 dryRun 决定。
+     *
+     * @param exchange MCP 同步交换上下文
+     * @param request 购买记录列表和试算标志
+     * @return 逐条处理结果或校验错误
+     */
     private McpSchema.CallToolResult handleRecordPurchase(McpSyncServerExchange exchange, McpSchema.CallToolRequest request) {
         try {
             Map<String, Object> args = arguments(request);
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("dryRun", requireBoolean(args, "dryRun"));
             body.put("records", requireRecordList(args, "records"));
-            return toolSuccess(restClient.postJson("/api/tools/record-purchase", body));
+            return toolSuccess(purchaseService.record(validatedRequest(body, RecordPurchaseRequest.class).toCommand()));
         } catch (Exception e) {
             return toolError(e);
         }
@@ -376,7 +487,7 @@ public class FamilyRepurchaseMcpServerApplication {
      *
      * @param exchange MCP 同步交换上下文
      * @param request  工具调用请求
-     * @return 工具调用结果，成功时 structuredContent 复用后端 REST 响应
+     * @return 工具调用结果，成功时 structuredContent 来自应用服务的结构化输出
      */
     private McpSchema.CallToolResult handleSearchPurchaseRecords(McpSyncServerExchange exchange,
                                                                  McpSchema.CallToolRequest request) {
@@ -385,6 +496,11 @@ public class FamilyRepurchaseMcpServerApplication {
             Map<String, Object> body = new LinkedHashMap<>();
 
             body.put("keyword", requireString(args, "keyword"));
+
+            String productKeyword = optionalBlankAsNullString(args, "productKeyword");
+            if (productKeyword != null) {
+                body.put("productKeyword", productKeyword);
+            }
 
             String owner = optionalBlankAsNullString(args, "owner");
             if (owner != null) {
@@ -406,27 +522,62 @@ public class FamilyRepurchaseMcpServerApplication {
                 body.put("toDate", toDate);
             }
 
-            return toolSuccess(restClient.postJson("/api/tools/purchase-records/search", body));
+            return toolSuccess(searchService.search(validatedRequest(body, SearchPurchaseRecordsRequest.class).toQuery()));
         } catch (Exception e) {
             return toolError(e);
         }
     }
 
+    /**
+     * 校验库存查询名称，并将库存应用服务的查询摘要转换为 MCP 结构化结果。
+     *
+     * @param exchange MCP 同步交换上下文，库存查询不修改会话状态
+     * @param request 包含归一化商品名称的工具请求
+     * @return 查询结果或可读的工具错误
+     */
+    private McpSchema.CallToolResult handleGetInventory(McpSyncServerExchange exchange,
+                                                       McpSchema.CallToolRequest request) {
+        try {
+            Map<String, Object> args = arguments(request);
+            String normalizedName = requireString(args, "normalizedName");
+            if (args.size() != 1) {
+                throw new ToolExecutionException("库存查询仅接受 normalizedName");
+            }
+            return toolSuccess(inventoryService.lookup(normalizedName));
+        } catch (Exception exception) {
+            return toolError(exception);
+        }
+    }
+
+    /**
+     * 按月份生成报告，成功时由报告服务写入本地 Markdown 文件。
+     *
+     * @param exchange MCP 同步交换上下文
+     * @param request 包含报告目标月份的工具请求
+     * @return 报告摘要或校验错误
+     */
     private McpSchema.CallToolResult handleGenerateReport(McpSyncServerExchange exchange, McpSchema.CallToolRequest request) {
         try {
             Map<String, Object> args = arguments(request);
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("month", requireString(args, "month"));
-            return toolSuccess(restClient.postJson("/api/tools/generate-report", body));
+            return toolSuccess(reportService.generatePriceReport(validatedRequest(body, GenerateReportRequest.class).month()));
         } catch (Exception e) {
             return toolError(e);
         }
     }
 
-    private McpSchema.CallToolResult toolSuccess(Map<String, Object> data) {
+    /**
+     * 使用同一 JSON 树生成 MCP 文本和结构化结果，保留表示未知库存等状态的显式空值。
+     *
+     * @param result 应用服务返回的非空对象
+     * @return 文本和结构化字段一致的工具结果
+     */
+    private McpSchema.CallToolResult toolSuccess(Object result) {
+        JsonNode resultJson = objectMapper.valueToTree(result);
         return McpSchema.CallToolResult.builder()
-                .addTextContent(toJson(data))
-                .structuredContent(data)
+                .addTextContent(toJson(resultJson))
+                .structuredContent(resultJson)
                 .isError(false)
                 .build();
     }
@@ -551,7 +702,7 @@ public class FamilyRepurchaseMcpServerApplication {
         throw new ToolExecutionException(name + " 必填且不能为空数组");
     }
 
-    private String toJson(Map<String, Object> data) {
+    private String toJson(JsonNode data) {
         try {
             return objectMapper.writeValueAsString(data);
         } catch (JsonProcessingException e) {
@@ -563,13 +714,7 @@ public class FamilyRepurchaseMcpServerApplication {
                                                              boolean readOnly,
                                                              boolean destructive,
                                                              boolean idempotent) {
-        return McpSchema.ToolAnnotations.builder()
-                .title(title)
-                .readOnlyHint(readOnly)
-                .destructiveHint(destructive)
-                .idempotentHint(idempotent)
-                .openWorldHint(false)
-                .build();
+        return new McpSchema.ToolAnnotations(title, readOnly, destructive, idempotent, false, null);
     }
 
     private static Map<String, Object> objectSchema(Map<String, Object> properties) {
@@ -630,6 +775,11 @@ public class FamilyRepurchaseMcpServerApplication {
         return schema;
     }
 
+    /**
+     * 定义价格判断引用的历史记录字段，归属人只用于溯源。
+     *
+     * @return 价格证据中单条记录的 JSON Schema
+     */
     private static Map<String, Object> sourceRecordOutputSchema() {
         return objectSchema(properties(
                 property("recordId", nullableNumberSchema("历史记录 ID")),
@@ -642,7 +792,8 @@ public class FamilyRepurchaseMcpServerApplication {
                 property("unitPrice", nullableNumberSchema("统一口径单位价格")),
                 property("unitPriceUnit", nullableStringSchema("单位价格口径单位")),
                 property("originalQuantity", nullableNumberSchema("原始记录数量")),
-                property("originalUnit", nullableStringSchema("原始记录单位"))
+                property("originalUnit", nullableStringSchema("原始记录单位")),
+                property("owner", nullableStringSchema("历史购买记录的订单归属人，仅用于溯源"))
         ));
     }
 
@@ -666,7 +817,8 @@ public class FamilyRepurchaseMcpServerApplication {
                 property("totalAmount", nullableNumberSchema("统计总金额")),
                 property("currency", nullableStringSchema("交易币种")),
                 property("normalizedName", nullableStringSchema("记录中已有的归一化名称，不代表可靠价格基线")),
-                property("unitPrice", nullableNumberSchema("记录中已有的单位价格，允许为空"))
+                property("unitPrice", nullableNumberSchema("记录中已有的单位价格，允许为空")),
+                property("shopName", nullableStringSchema("该条记录的店铺名称，未记录时为空"))
         ));
     }
 
@@ -710,63 +862,4 @@ public class FamilyRepurchaseMcpServerApplication {
     private static Map<String, Object> booleanSchema(String description) {
         return Map.of("type", "boolean", "description", description);
     }
-
-    private static void waitForPendingMessages() {
-        try {
-            Thread.sleep(2000);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-    }
-
-    private static class EofAwareInputStream extends InputStream {
-        private static final long EOF_DRAIN_DELAY_MILLIS = 500L;
-
-        private final InputStream delegate;
-        private final CountDownLatch eofLatch = new CountDownLatch(1);
-        private boolean eofDelayed;
-
-        EofAwareInputStream(InputStream delegate) {
-            this.delegate = delegate;
-        }
-
-        @Override
-        public int read() throws IOException {
-            int value = delegate.read();
-            if (value == -1) {
-                delayBeforeEof();
-            }
-            return value;
-        }
-
-        @Override
-        public int read(byte[] buffer, int offset, int length) throws IOException {
-            int value = delegate.read(buffer, offset, length);
-            if (value == -1) {
-                delayBeforeEof();
-            }
-            return value;
-        }
-
-        private void delayBeforeEof() {
-            if (!eofDelayed) {
-                eofDelayed = true;
-                try {
-                    Thread.sleep(EOF_DRAIN_DELAY_MILLIS);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
-            }
-            eofLatch.countDown();
-        }
-
-        void awaitEndOfInput() {
-            try {
-                eofLatch.await();
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-        }
-    }
 }
-

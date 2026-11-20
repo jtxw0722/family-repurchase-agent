@@ -16,7 +16,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * @Author: jtxw
- * @Date: 2026/11/19 19:39:30
+ * @Date: 2026/11/19 20:17:19
  * @Description: 隔离SQLite与完整REST集成测试，验证库存事务幂等、每商品参数、动态提醒和价格数据隔离
  */
 @SpringBootTest(properties={"spring.config.import=optional:classpath:inventory-test-no-env.properties", "family-agent.normalization.llm.enabled=false", "family-agent.parse-order-image.model.enabled=false", "family-agent.parse-order-image.local-ocr.enabled=false"})
@@ -158,6 +158,39 @@ class InventoryIntegrationTest {
 
         action(litter, "snooze", Map.of("snoozeDays", 3));
         assertThat(getJson("/replenishment-overview").size()).isEqualTo(1);
+    }
+
+    /**
+     * 通过 REST 验证建档状态、标准单位和预测日期，同时检查查询不刷新缓存。
+     *
+     * @throws Exception 请求或响应解析失败时抛出
+     */
+    @Test
+    void lookupByNormalizedNameShouldReadForecastWithoutWriting() throws Exception {
+        var untracked = postJson("/lookup", Map.of("normalizedName", "  测试猫砂  "));
+        assertThat(untracked.get("tracked").asBoolean()).isFalse();
+        assertThat(untracked.get("estimatedQuantity").isNull()).isTrue();
+        assertThat(untracked.get("depletionDate").isNull()).isTrue();
+        long inventoryId = create(90002, "5", "kg").get("id").asLong();
+        action(inventoryId, "settings", Map.of("source", "MANUAL", "referenceQuantity", "1",
+                "referenceUnit", "kg", "referenceDays", "1", "leadDays", 3));
+        var savedPredictions = jdbc.queryForList("SELECT * FROM replenishment_predictions ORDER BY inventory_item_id");
+        var savedRates = jdbc.queryForList("SELECT * FROM inventory_consumption_rates ORDER BY inventory_item_id, effective_date");
+        LocalDate today = LocalDate.now(ZoneId.of("Asia/Shanghai"));
+
+        var result = postJson("/lookup", Map.of("normalizedName", "测试猫砂"));
+        assertThat(result.get("tracked").asBoolean()).isTrue();
+        assertThat(result.get("estimatedQuantity").decimalValue()).isEqualByComparingTo("5");
+        assertThat(result.get("unit").asText()).isEqualTo("kg");
+        assertThat(result.get("remainingDays").asInt()).isEqualTo(5);
+        assertThat(result.get("depletionDate").asText()).isEqualTo(today.plusDays(5).toString());
+        assertThat(result.get("reminderDate").asText()).isEqualTo(today.plusDays(2).toString());
+        assertThat(result.get("estimateSource").asText()).isEqualTo("MANUAL");
+        assertThat(jdbc.queryForList("SELECT * FROM replenishment_predictions ORDER BY inventory_item_id")).isEqualTo(savedPredictions);
+        assertThat(jdbc.queryForList("SELECT * FROM inventory_consumption_rates ORDER BY inventory_item_id, effective_date")).isEqualTo(savedRates);
+        mvc.perform(post("/api/inventory/lookup").contentType("application/json")
+                .content(json.writeValueAsBytes(Map.of("normalizedName", "不存在的归一化商品"))))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error").value("未找到归一化商品，请核对规则库中的完整名称"));
     }
 
     /** 同一商品手动入库自动创建或累加；使用标准重量单位且完全不写购买和关联表。 */

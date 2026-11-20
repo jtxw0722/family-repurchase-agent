@@ -25,9 +25,7 @@ jobs:
           cache: maven
 
       - name: Build package
-        run: |
-          mvn package
-          mvn -f adapters/mcp/family-repurchase-mcp-java-server/pom.xml package
+        run: mvn package
 
       - name: Create GitHub release
         env:
@@ -36,6 +34,5 @@ jobs:
         run: |
           gh release create "$TAG_NAME" \
             target/family-repurchase-agent.jar \
-            adapters/mcp/family-repurchase-mcp-java-server/target/family-repurchase-mcp-java-server.jar \
             --title "$TAG_NAME" \
             --generate-notes

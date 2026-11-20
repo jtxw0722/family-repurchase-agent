@@ -286,7 +286,7 @@ public class ImportApplicationService {
                                                     Set<String> currentBatchFingerprints) {
         String normalizedOrderTime = purchaseTimeNormalizer.normalizeImportedOrderTime(raw.orderTime());
         String normalizedOwner = ownerNormalizer.normalize(raw.owner());
-        // 后端导入链路内完成商品归一化，MCP Server 只负责把 import_file 请求转发到这里。
+        // 统一在导入用例中执行商品归一化，使 REST 和 MCP 导入使用同一套规则。
         ProductNameNormalizationResult nameResult = productNameNormalizer.normalize(raw.productName(), raw.sku());
         String normalizedName = nameResult.normalizedName();
         // 负向别名是人工确认过的误判样本：自动排除，但不再生成归一化复核噪音。

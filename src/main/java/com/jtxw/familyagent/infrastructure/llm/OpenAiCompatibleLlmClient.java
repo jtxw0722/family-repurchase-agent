@@ -1,5 +1,6 @@
 package com.jtxw.familyagent.infrastructure.llm;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -16,12 +17,15 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Base64;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.function.Consumer;
 
 /**
  * @Author: jtxw
- * @Date: 2026/11/19 17:52:58
- * @Description: OpenAI-compatible 基础设施适配器，负责构造对话请求并解析完整回复或流式文本片段
+ * @Date: 2026/11/20 17:32:01
+ * @Description: OpenAI-compatible 基础设施适配器，负责对话、流式文本和函数调用的协议转换
  */
 public class OpenAiCompatibleLlmClient implements LlmClient {
     /**
@@ -39,6 +43,12 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
 
     /** 供应商用于标记流式响应已正常结束的 SSE 数据值。 */
     private static final String STREAM_DONE = "[DONE]";
+
+    /** 允许模型在单轮回复中请求的工具调用数量上限，从零索引。 */
+    private static final int MAX_TOOL_CALLS_PER_TURN = 8;
+
+    /** 单个工具调用接收的参数字符串上限，单位为 UTF-16 字符。 */
+    private static final int MAX_TOOL_ARGUMENT_LENGTH = 8192;
 
     /**
      * 不包含业务配置的供应商连接设置。
@@ -86,7 +96,7 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
     @Override
     public LlmResponse chat(LlmRequest request) {
         validate(request);
-        String requestJson = buildRequestJson(request, false);
+        String requestJson = buildRequestJson(request, false, List.of(), List.of());
         long startNanos = System.nanoTime();
         try {
             String responseJson = execute(requestJson);
@@ -104,15 +114,20 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
     /** 流式调用逐段读取供应商 SSE，只交付可见回复文本。 */
     @Override
     public void streamChat(LlmRequest request, Consumer<String> onDelta) {
+        streamTurn(request, List.of(), List.of(), onDelta);
+    }
+
+    @Override
+    public LlmTool.Turn streamTurn(LlmRequest request, List<LlmTool> tools, List<LlmTool.Exchange> exchanges,
+                                  Consumer<String> onDelta) {
         validate(request);
-        String requestJson = buildRequestJson(request, true);
+        String requestJson = buildRequestJson(request, true, tools, exchanges);
         try {
-            prepareRequest(requestJson, MediaType.TEXT_EVENT_STREAM).exchange((httpRequest, httpResponse) -> {
+            return prepareRequest(requestJson, MediaType.TEXT_EVENT_STREAM).exchange((httpRequest, httpResponse) -> {
                 if (!httpResponse.getStatusCode().is2xxSuccessful()) {
                     throw new LlmException("LLM HTTP 响应异常：" + httpResponse.getStatusCode().value());
                 }
-                readStream(httpResponse.getBody(), onDelta);
-                return null;
+                return readStream(httpResponse.getBody(), !tools.isEmpty(), onDelta);
             });
         } catch (LlmException | UncheckedIOException exception) {
             throw exception;
@@ -122,16 +137,21 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
     }
 
     /**
-     * 按 SSE 事件边界读取正文；只有收到结束信号且有可见文本时才正常返回。
+     * 按 SSE 事件边界读取正文和工具调用，结束后才将拼接完成的工具调用交还应用层。
      *
      * @param body 供应商的 UTF-8 事件流，非空
+     * @param allowTools 此轮是否声明了可用工具
      * @param onDelta 按到达顺序接收正文的回调
+     * @return 结束的模型消息，包含可见文本或完整工具调用
      * @throws IOException 读取事件流或解析事件 JSON 失败时抛出
      * @throws LlmException 上游返回错误、提前关闭或未生成正文时抛出
      */
-    private void readStream(InputStream body, Consumer<String> onDelta) throws IOException {
+    private LlmTool.Turn readStream(InputStream body, boolean allowTools, Consumer<String> onDelta) throws IOException {
         boolean finished = false;
-        boolean hasText = false;
+        String finishReason = null;
+        StringBuilder content = new StringBuilder();
+        StringBuilder reasoningContent = new StringBuilder();
+        Map<Integer, ToolCallFragments> callsByIndex = new TreeMap<>();
         StringBuilder eventData = new StringBuilder();
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(body, StandardCharsets.UTF_8))) {
             while (!finished) {
@@ -156,14 +176,24 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
                         if (event.hasNonNull("error")) {
                             throw new LlmException("LLM 流式响应返回错误");
                         }
-                        // 角色、推理和用量事件可能没有 content，空格和换行仍属于正文。
                         JsonNode choice = event.path("choices").path(0);
-                        String delta = choice.path("delta").path("content").textValue();
-                        if (delta != null && !delta.isEmpty()) {
-                            onDelta.accept(delta);
-                            hasText = hasText || !delta.isBlank();
+                        JsonNode delta = choice.path("delta");
+                        if (allowTools) {
+                            // 部分供应商要求在同一对话轮继续调用模型时回传之前的推理字段。
+                            appendText(reasoningContent, delta.path("reasoning_content"));
+                            for (JsonNode toolChunk : delta.path("tool_calls")) {
+                                appendToolChunk(callsByIndex, toolChunk);
+                            }
                         }
-                        finished = choice.hasNonNull("finish_reason");
+                        String text = delta.path("content").textValue();
+                        if (text != null && !text.isEmpty()) {
+                            content.append(text);
+                            if (callsByIndex.isEmpty()) {
+                                onDelta.accept(text);
+                            }
+                        }
+                        finishReason = choice.path("finish_reason").textValue();
+                        finished = finishReason != null;
                     }
                 }
                 if (line == null) {
@@ -171,8 +201,51 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
                 }
             }
         }
-        if (!finished || !hasText) {
-            throw new LlmException(finished ? "LLM 流式响应正文为空" : "LLM 流式响应提前结束");
+        if (!finished || (allowTools && "length".equals(finishReason))) {
+            throw new LlmException("LLM 流式响应提前结束");
+        }
+        List<LlmTool.Call> calls = callsByIndex.values().stream().map(ToolCallFragments::toCall).toList();
+        if (calls.isEmpty() && "tool_calls".equals(finishReason)) {
+            throw new LlmException("LLM 流式响应缺少工具调用");
+        }
+        if (calls.isEmpty() && content.toString().isBlank()) {
+            throw new LlmException("LLM 流式响应正文为空");
+        }
+        return new LlmTool.Turn(content.toString(), reasoningContent.toString(), calls);
+    }
+
+    /**
+     * 拼接 SSE 中交错发送的函数名、调用 ID 和 JSON 参数。
+     *
+     * @param callsByIndex 按工具调用索引排列的暂存数据
+     * @param chunk 单个调用的增量片段
+     * @throws LlmException 调用索引无效或入参超过上限时抛出
+     */
+    private void appendToolChunk(Map<Integer, ToolCallFragments> callsByIndex, JsonNode chunk) {
+        JsonNode indexNode = chunk.path("index");
+        int index = indexNode.asInt(-1);
+        if (!indexNode.isIntegralNumber() || !indexNode.canConvertToInt() || index < 0 || index >= MAX_TOOL_CALLS_PER_TURN) {
+            throw new LlmException("LLM 工具调用索引无效或超过数量上限");
+        }
+        ToolCallFragments fragments = callsByIndex.computeIfAbsent(index, key -> new ToolCallFragments());
+        JsonNode function = chunk.path("function");
+        appendText(fragments.id, chunk.path("id"));
+        appendText(fragments.name, function.path("name"));
+        appendText(fragments.arguments, function.path("arguments"));
+        if (fragments.arguments.length() > MAX_TOOL_ARGUMENT_LENGTH) {
+            throw new LlmException("LLM 工具参数超过长度上限");
+        }
+    }
+
+    /**
+     * 将当前 SSE 片段中实际提供的字符串追加到缓冲区。
+     *
+     * @param destination 当前文本缓冲区
+     * @param fragment 文本 JSON 节点，允许缺失或为 null
+     */
+    private static void appendText(StringBuilder destination, JsonNode fragment) {
+        if (fragment.isTextual()) {
+            destination.append(fragment.textValue());
         }
     }
 
@@ -197,9 +270,12 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
      *
      * @param request 通用聊天请求
      * @param streaming 是否请求供应商逐段生成回复
+     * @param tools 模型可以选择的工具，可为空
+     * @param exchanges 已执行的工具往返，按出现顺序追加到当前问题后
      * @return JSON 请求体，不应写入日志或异常
      */
-    private String buildRequestJson(LlmRequest request, boolean streaming) {
+    private String buildRequestJson(LlmRequest request, boolean streaming, List<LlmTool> tools,
+                                    List<LlmTool.Exchange> exchanges) {
         ObjectNode root = objectMapper.createObjectNode();
         root.put("model", request.model().trim());
         if (streaming) {
@@ -208,6 +284,14 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         root.put("temperature", request.temperature() == null ? 0D : request.temperature());
         if (request.maxTokens() != null) {
             root.put("max_tokens", request.maxTokens());
+        }
+        if (!tools.isEmpty()) {
+            ArrayNode functions = root.putArray("tools");
+            for (LlmTool tool : tools) {
+                functions.addObject().put("type", "function").putObject("function")
+                        .put("name", tool.name()).put("description", tool.description())
+                        .set("parameters", objectMapper.valueToTree(tool.inputSchema()));
+            }
         }
         ArrayNode messages = root.putArray("messages");
         if (request.systemPrompt() != null && !request.systemPrompt().isBlank()) {
@@ -228,10 +312,50 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
                         .put("url", dataUrl(image));
             }
         }
+        exchanges.forEach(exchange -> appendToolMessages(messages, exchange));
         try {
             return objectMapper.writeValueAsString(root);
         } catch (IOException exception) {
             throw new LlmException("无法构造 LLM 请求 JSON");
+        }
+    }
+
+    /**
+     * 将上一轮助手的函数调用和关联结果追加到下一次模型请求。
+     *
+     * @param messages 发送给 Chat Completions API 的消息列表
+     * @param exchange 已执行且含一一对应结果的工具调用轮次
+     */
+    private void appendToolMessages(ArrayNode messages, LlmTool.Exchange exchange) {
+        LlmTool.Turn turn = exchange.turn();
+        ObjectNode assistant = messages.addObject().put("role", "assistant").put("content", turn.content());
+        if (!turn.reasoningContent().isEmpty()) {
+            assistant.put("reasoning_content", turn.reasoningContent());
+        }
+        ArrayNode toolCalls = assistant.putArray("tool_calls");
+        for (int index = 0; index < turn.calls().size(); index++) {
+            LlmTool.Call call = turn.calls().get(index);
+            toolCalls.addObject().put("id", call.id()).put("type", "function").putObject("function")
+                    .put("name", call.name()).put("arguments", replayToolArguments(call.arguments()));
+            messages.addObject().put("role", "tool").put("tool_call_id", call.id())
+                    .put("content", exchange.outputs().get(index));
+        }
+    }
+
+    /**
+     * 回放工具请求时确保参数是合法 JSON 对象。原始非法参数仍由工具层拒绝，
+     * 模型会收到参数错误，后续请求可用合法占位对象关联该错误并重新调用。
+     *
+     * @param arguments 模型原始工具参数
+     * @return 合法的原始参数或用于回放的空对象
+     */
+    private String replayToolArguments(String arguments) {
+        try {
+            JsonNode parameters = objectMapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                    .readTree(arguments);
+            return parameters != null && parameters.isObject() ? arguments : "{}";
+        } catch (IOException exception) {
+            return "{}";
         }
     }
 
@@ -363,5 +487,32 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
             rootCause = rootCause.getCause();
         }
         return rootCause.getClass().getSimpleName();
+    }
+
+    /**
+     * @Author: jtxw
+     * @Date: 2026/11/20 17:21:29
+     * @Description: 暂存单个工具调用的流式字段，在模型轮次结束后合并为完整调用
+     */
+    private static final class ToolCallFragments {
+        /** 模型生成的调用标识，所有增量拼接后必须非空。 */
+        private final StringBuilder id = new StringBuilder();
+        /** 模型选择的工具名称，所有增量拼接后必须非空。 */
+        private final StringBuilder name = new StringBuilder();
+        /** 模型生成的入参，拼接后由工具适配器验证 JSON 格式。 */
+        private final StringBuilder arguments = new StringBuilder();
+
+        /**
+         * 生成可执行的工具调用。
+         *
+         * @return 工具调用标识、名称和原始 JSON 参数
+         * @throws LlmException 缺少可关联的标识或工具名时抛出
+         */
+        private LlmTool.Call toCall() {
+            if (id.toString().isBlank() || name.toString().isBlank()) {
+                throw new LlmException("LLM 工具调用缺少标识或工具名");
+            }
+            return new LlmTool.Call(id.toString(), name.toString(), arguments.toString());
+        }
     }
 }
