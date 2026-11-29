@@ -31,30 +31,22 @@ final class AssistantChatConfirmations {
     /** 以一次性 ID 为键按生成顺序保存待操作，访问时持有当前会话的锁。 */
     private final LinkedHashMap<UUID, Pending> pendingById = new LinkedHashMap<>();
 
-    /** 待补充订单按标识独立保存，避免并行的订单互相覆盖。 */
-    private final LinkedHashMap<UUID, PendingDraft> draftsById = new LinkedHashMap<>();
-
     /**
-     * 保存可补充的草稿。草稿包含订单字段，原图不进入会话。
+     * 保存可补充或更正的草稿及同版本的确认项，原图不进入会话。
      *
      * @param session 当前浏览器的会话
-     * @param draft 待补充草稿，为空时无需暂存
-     * @return 当前草稿的临时标识，没有待补充草稿时为空
+     * @param draft 当前草稿，为空时无需暂存
+     * @param confirmation 此版本可执行的确认项，草稿待补充时为空
+     * @return 草稿及确认项共用的临时标识，草稿为空时返回空
      */
-    static UUID publishDraft(HttpSession session, AssistantScreenshotService.Draft draft) {
+    static UUID publishOrder(HttpSession session, AssistantScreenshotService.Draft draft,
+                             AssistantToolGateway.Confirmation confirmation) {
         if (draft == null) {
             return null;
         }
         synchronized (WebUtils.getSessionMutex(session)) {
             AssistantChatConfirmations state = stateFor(session);
-            Instant now = Instant.now();
-            state.draftsById.values().removeIf(pending -> !now.isBefore(pending.expiresAt()));
-            if (state.draftsById.size() >= MAX_PENDING) {
-                state.draftsById.remove(state.draftsById.keySet().iterator().next());
-            }
-            UUID id = UUID.randomUUID();
-            state.draftsById.put(id, new PendingDraft(draft, now.plus(VALIDITY)));
-            return id;
+            return state.add(draft, confirmation, Instant.now());
         }
     }
 
@@ -68,8 +60,13 @@ final class AssistantChatConfirmations {
     static AssistantScreenshotService.Draft takeDraft(HttpSession session, UUID id) {
         synchronized (WebUtils.getSessionMutex(session)) {
             AssistantChatConfirmations state = (AssistantChatConfirmations) session.getAttribute(SESSION_KEY);
-            PendingDraft pending = state == null ? null : state.draftsById.remove(id);
-            return pending != null && Instant.now().isBefore(pending.expiresAt()) ? pending.draft() : null;
+            Pending pending = state == null ? null : state.pendingById.get(id);
+            if (pending == null || pending.draft() == null || !Instant.now().isBefore(pending.expiresAt())) {
+                return null;
+            }
+            // 补充与确认共享一个版本。抢先消费的一方使另一方旧请求失效。
+            state.pendingById.remove(id);
+            return pending.draft();
         }
     }
 
@@ -97,18 +94,26 @@ final class AssistantChatConfirmations {
         synchronized (WebUtils.getSessionMutex(session)) {
             AssistantChatConfirmations state = stateFor(session);
             Instant now = Instant.now();
-            state.pendingById.values().removeIf(pending -> !now.isBefore(pending.expiresAt()));
             List<Option> options = new ArrayList<>(confirmations.size());
             for (AssistantToolGateway.Confirmation confirmation : confirmations) {
-                if (state.pendingById.size() >= MAX_PENDING) {
-                    state.pendingById.remove(state.pendingById.keySet().iterator().next());
-                }
-                UUID id = UUID.randomUUID();
-                state.pendingById.put(id, new Pending(confirmation, now.plus(VALIDITY)));
-                options.add(new Option(id, confirmation.label(), confirmation.details(), confirmation.purchasePreviews()));
+                options.add(option(state.add(null, confirmation, now), confirmation));
             }
             return options;
         }
+    }
+
+    private UUID add(AssistantScreenshotService.Draft draft, AssistantToolGateway.Confirmation confirmation, Instant now) {
+        pendingById.values().removeIf(pending -> !now.isBefore(pending.expiresAt()));
+        if (pendingById.size() >= MAX_PENDING) {
+            pendingById.remove(pendingById.keySet().iterator().next());
+        }
+        UUID id = UUID.randomUUID();
+        pendingById.put(id, new Pending(confirmation, draft, now.plus(VALIDITY)));
+        return id;
+    }
+
+    static Option option(UUID id, AssistantToolGateway.Confirmation confirmation) {
+        return new Option(id, confirmation.label(), confirmation.details(), confirmation.purchasePreviews());
     }
 
     /**
@@ -121,8 +126,12 @@ final class AssistantChatConfirmations {
     static AssistantToolGateway.Confirmation take(HttpSession session, UUID id) {
         synchronized (WebUtils.getSessionMutex(session)) {
             AssistantChatConfirmations state = (AssistantChatConfirmations) session.getAttribute(SESSION_KEY);
-            Pending pending = state == null ? null : state.pendingById.remove(id);
-            return pending != null && Instant.now().isBefore(pending.expiresAt()) ? pending.confirmation() : null;
+            Pending pending = state == null ? null : state.pendingById.get(id);
+            if (pending == null || pending.confirmation() == null || !Instant.now().isBefore(pending.expiresAt())) {
+                return null;
+            }
+            state.pendingById.remove(id);
+            return pending.confirmation();
         }
     }
 
@@ -145,18 +154,10 @@ final class AssistantChatConfirmations {
      * @Date: 2026/11/20 17:32:01
      * @Description: 服务端暂存的工具命令及确认截止时间
      * @param confirmation 只在服务器端保存的完整操作
-     * @param expiresAt 确认接受的截止时间
+     * @param draft 截图订单的当前草稿，普通工具确认时为空
+     * @param expiresAt 接受补充或确认的截止时间
      */
-    private record Pending(AssistantToolGateway.Confirmation confirmation, Instant expiresAt) {
-    }
-
-    /**
-     * @Author: jtxw
-     * @Date: 2026/11/21 05:54:03
-     * @Description: 会话内可补充一次的结构化订单草稿及其有效期
-     * @param draft 仅服务端保存的订单字段，非空
-     * @param expiresAt 草稿的补充截止时间，非空
-     */
-    private record PendingDraft(AssistantScreenshotService.Draft draft, Instant expiresAt) {
+    private record Pending(AssistantToolGateway.Confirmation confirmation, AssistantScreenshotService.Draft draft,
+                           Instant expiresAt) {
     }
 }

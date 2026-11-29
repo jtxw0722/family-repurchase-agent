@@ -1,54 +1,60 @@
-# 前端模块目录
+# 前端结构
 
-前端继续使用原生 HTML、CSS、JavaScript，不引入框架、npm 依赖或构建打包步骤。服务入口仍为 `/repurchase-demo/index.html`。
+内置网页位于 `src/main/resources/static/repurchase-demo/`，入口为 `/repurchase-demo/index.html`。页面使用原生 HTML、CSS 和 ES Module。Markdown-it 随静态资源发布，前端无需单独构建。
 
-```
+```text
 repurchase-demo/
-  index.html                  页面壳：品牌、导航、加载提示
+  index.html                  品牌按钮、功能导航和模块挂载点
   favicon.png
-  css/styles.css              原页面样式，顺序及规则保持不变
+  css/styles.css              页面样式
   modules/
+    assistant.html            助手会话、历史价格与补货看板
     compare.html              价格比价
     purchases.html            购买记录查询
-    record.html               记录样本及订单截图预览遮罩
-    normalization.html        归一化规则管理
+    record.html               记录样本与截图预览
+    normalization.html        规则管理与历史样本重算
     order-import.html         订单导入
     inventory.html            库存复购
   js/
-    app.js                    HTML挂载、初始化顺序、加载失败与重试
-    compare.js                比价表单、规则选择、结果展示
-    purchases.js              购买记录查询及结果展示
-    record.js                 样本表单、试算与保存
-    record-image.js           文件选择、拖放粘贴、识别、候选及截图预览
-    normalization.js          规则库、编码建议、维护及历史重算
-    order-import.js           订单文件预览、编辑、勾选、确认
-    inventory.js              库存、同步、周期及排序交互
-    actions.js                通用提交按钮、请求分发
-    navigation.js             页签切换、使用说明
-    shared.js                 公共DOM、请求、格式化与表格函数
-    config.js                 原有接口地址、使用说明及常量
-    state.js                  跨模块页面内存状态
+    app.js                    加载模板、初始化模块、显示重试入口
+    navigation.js             首页、页签、助手浮球与使用说明
+    assistant.js              流式聊天、截图识别、订单补充和确认
+    dashboard.js              看板刷新、品类筛选和结果展示
+    compare.js                比价表单、规则选择和结果展示
+    purchases.js              购买记录查询与结果展示
+    record.js                 样本试算和保存
+    record-image.js           文件选择、拖放粘贴、识别与候选预览
+    normalization.js          规则库、编码建议和历史样本处理
+    order-import.js           上传、预览、编辑、勾选和提交
+    inventory.js              库存详情、周期设置、排序和历史同步
+    actions.js                通用提交按钮与请求分发
+    config.js                 共用接口地址和展示常量
+    state.js                  跨模块共享的页面内存状态
+    shared.js                 DOM、请求和格式化辅助函数
+  vendor/
+    markdown-it-15.0.3.min.js   聊天 Markdown 渲染
+    markdown-it-LICENSE.txt
 ```
 
-## 加载和依赖
+## 模块加载与导航
 
-入口通过原生 ES Module 加载 `js/app.js`。六个静态 HTML 片段首次并行获取，全部成功后才挂载 DOM、绑定事件。页签在加载完成前禁用，失败时提供明确提示和重新加载按钮。
+`index.html` 加载 `app.js`。入口并行请求七个 HTML 片段，全部成功后挂载到 `#modules-root`，将记录样本的截图预览遮罩移到 `body`，再初始化模块并启用导航。任何模板加载失败都会在挂载区显示错误和「重新加载」按钮。
 
-所有模块只初始化一次；导航切换只改变原有激活状态，不重新请求模板或清空表单、结果、图片、未提交预览。截图预览遮罩仍挂载到 `body`，保持原定位和层级。
+品牌按钮返回助手首页，其他六项功能通过页签切换。模块只挂载一次，切换时保留原有表单、结果和预览。需要 DOM 或依赖其他模块初始化状态的逻辑放在挂载后的初始化函数中。
 
-公共依赖采用显式 import/export；函数声明之间允许互相引用，但业务模块顶层不绑定DOM或发请求。跨模块可变数据由 `state.js` 保存，仍为内存状态，不写 localStorage 或 IndexedDB。不要在模块顶层新增依赖其他模块已初始化状态的调用，统一放到初始化函数或入口编排。
+## 助手、看板与页面状态
 
-修改模块页面结构时编辑对应 `modules/*.html`；修改业务交互时编辑对应 `js/*.js`。共享格式化、请求处理放在 `shared.js`；接口地址在 `config.js`。本轮样式只从入口原样移出，未改变选择器、声明和层叠顺序。
+- 助手在首页展示，其他功能页可从浮球打开同一个会话。切换展示方式时，会话消息、草稿引用和进行中的响应保留在原节点。
+- `assistant.js` 按行读取文字聊天、截图识别和订单补充接口返回的 NDJSON。文字请求携带最多四轮近期问答。需要用户确认的操作通过 `/api/assistant/tools/confirm` 提交服务端生成的确认 ID。回复由 Markdown-it 渲染，HTML 和 Markdown 图片均禁用。
+- 初次进入首页、返回首页或手动刷新时，`dashboard.js` 分别请求 `/api/dashboard/prices` 和 `/api/inventory/replenishment-overview`。历史价格按品类在浏览器内筛选，补货看板按「已触发补货提醒」和「即将到提醒日」分组。刷新时只接受最新一轮响应。
+- `state.js` 保存跨模块共享的规则库、在线导入预览和样本截图状态。聊天历史由助手模块维护。浏览器中的临时状态随页面刷新重置。
 
-## 运行与检查
+## 前端检查
 
-- 使用原 Spring Boot 启动方式，通过HTTP访问入口；原生模块及模板请求不支持直接以 `file://` 打开HTML。
-- `mvn resources:resources` 将静态文件同步至本地运行目录；发布时沿用原 Maven 打包流程。
-- 入口URL可以加查询参数刷新旧入口缓存；首次模块化改用新的 `js/`、`css/`、`modules/` 资源路径。
-- 本次不修改任何后端接口、购买或库存业务规则，不自动提交Git，不生成ZIP。
+```shell
+node --test src/test/js/*.test.cjs
+```
 
-前端回归命令：`node --test src/test/js/*.test.cjs`。
+测试直接读取当前模块源码和 HTML 片段，覆盖模块链接、挂载时序、加载失败重试及主要交互。ES Module 运行检查由测试脚本为子进程传入 `--experimental-vm-modules`。
 
-`helpers/frontend-source.cjs` 从真实模块读取函数与模板，供既有DOM桩测试继续验证原业务断言；不保留旧版脚本副本。新增测试另外用Node原生ES模块链接器检查真实import/export依赖、循环引用、挂载时序和加载失败重试。测试进程为VM模块使用实验开关，生产浏览器无需该开关，也无新增运行依赖。
-
-本轮本地验证：105项前端测试通过（包含工作区已有的比价、记录样本测试）；146个原业务函数只迁移位置及共享状态引用，CSS内容与顺序保持一致。浏览器检查了六个模块、比价和购买记录查询、记录样本只读试算、规则筛选、导入文件校验、库存排序，以及模块切换后的输入和结果保留。未执行购买或库存确认写操作。Java源码及接口未修改，本轮未重跑Java测试。
+用浏览器验证时，通过 Spring Boot 提供的 HTTP 地址访问页面。以 `target/classes` 运行应用时，可用 `mvn resources:resources` 同步修改后的静态资源。

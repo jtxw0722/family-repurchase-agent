@@ -3,6 +3,8 @@ package com.jtxw.familyagent.infrastructure.persistence;
 import com.jtxw.familyagent.common.ClockUtils;
 import com.jtxw.familyagent.domain.model.NormalizationLibraryItem;
 import com.jtxw.familyagent.domain.model.PriceOverviewItem;
+import com.jtxw.familyagent.domain.policy.PriceDecisionPolicy;
+import com.jtxw.familyagent.domain.policy.PriceDecisionThresholds;
 import com.jtxw.familyagent.domain.policy.ProductRule;
 import com.jtxw.familyagent.domain.policy.ProductRuleMatcher;
 import com.jtxw.familyagent.domain.policy.UnitFamily;
@@ -189,16 +191,23 @@ class NormalizationRuleRepositoryTest {
         jdbcTemplate.update("UPDATE purchase_records SET unit = ' KG ' WHERE id = 3");
 
         List<PriceOverviewItem> rows = repository.listPriceOverview();
+        var history = new PurchaseRecordRepository(jdbcTemplate).listPriceHistoryRecords("猫砂");
+        var baseline = new PriceDecisionPolicy(new PriceDecisionThresholds(0.9D, 1.1D))
+                .baseline("猫砂", "猫砂", "kg", history);
         assertThat(rows).filteredOn(row -> "猫砂".equals(row.normalizedName())).singleElement().satisfies(row -> {
             assertThat(row.category()).isEqualTo("宠物用品");
             assertThat(row.historicalMin()).isEqualByComparingTo("3.1");
             assertThat(row.historicalMedian()).isEqualByComparingTo("7.19");
             assertThat(row.latestUnitPrice()).isEqualByComparingTo("8.88");
             assertThat(row.latestPurchaseDate()).isEqualTo("2026-11-16");
+            assertThat(row.sampleCount()).isEqualTo(4).isEqualTo(baseline.sampleSize());
+            assertThat(row.historicalMin().doubleValue()).isEqualTo(baseline.historicalMin());
+            assertThat(row.historicalMedian().doubleValue()).isEqualTo(baseline.historicalMedian());
         });
         assertThat(rows).filteredOn(row -> "猫粮".equals(row.normalizedName())).singleElement().satisfies(row -> {
             assertThat(row.historicalMin()).isNull();
             assertThat(row.latestUnitPrice()).isNull();
+            assertThat(row.sampleCount()).isZero();
         });
     }
 

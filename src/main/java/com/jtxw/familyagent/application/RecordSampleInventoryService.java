@@ -55,10 +55,20 @@ public class RecordSampleInventoryService {
             for (var row : result.records()) {
                 // 疑似重复和待复核记录沿用原有排除决定，不自动增加当前库存。
                 if ("include".equals(row.decision()) && row.recordId() != null && receiveInventory.test(row)) {
-                    inventory.receivePurchase(row.recordId());
+                    try {
+                        inventory.receivePurchase(row.recordId());
+                    } catch (IllegalArgumentException exception) {
+                        throw new InventorySyncException(row.normalizedName(), exception);
+                    }
                 }
             }
         }
         return result;
+    }
+
+    static final class InventorySyncException extends IllegalArgumentException {
+        InventorySyncException(String normalizedName, IllegalArgumentException cause) {
+            super("「%s」同步库存失败。%s".formatted(normalizedName, cause.getMessage()), cause);
+        }
     }
 }

@@ -422,6 +422,7 @@ public class PurchaseRecordRepository {
                   AND dedupe_status = 'unique'
                   AND unit_price IS NOT NULL
                   AND total_amount > 0
+                  AND COALESCE(NULLIF(UPPER(TRIM(currency)), ''), 'CNY') = 'CNY'
                 ORDER BY order_time
                 """, rowMapper(), normalizedName);
     }

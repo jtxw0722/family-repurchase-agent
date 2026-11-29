@@ -33,6 +33,7 @@ import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -121,6 +122,10 @@ public class AssistantController {
     @PostMapping("/api/assistant/chat/stream")
     public void streamChat(@Valid @RequestBody ChatRequest request, HttpSession session, HttpServletResponse response)
             throws IOException {
+        if (request.orderDraftId() != null && screenshots.isOrderCorrection(request.message())) {
+            supplementImage(new OrderDetailsRequest(request.orderDraftId(), request.message()), session, response);
+            return;
+        }
         ServletOutputStream output = response.getOutputStream();
         if (!assistant.isConfigured()) {
             response.setStatus(HttpStatus.SERVICE_UNAVAILABLE.value());
@@ -149,7 +154,7 @@ public class AssistantController {
     }
 
     /**
-     * 识别聊天附件并以原聊天事件格式展示购买预览和确认按钮。
+     * 识别聊天附件并展示比价结果或购买预览。
      *
      * @param request 截图及可选用户说明
      * @param session 将待确认命令绑定到当前浏览器会话
@@ -165,10 +170,10 @@ public class AssistantController {
         } catch (IllegalArgumentException exception) {
             response.setStatus(HttpStatus.BAD_REQUEST.value());
             response.setContentType(MediaType.APPLICATION_JSON_VALUE);
-            writeEvent(response.getOutputStream(), Map.of("error", "请上传大小合规的 PNG、JPEG 或 WebP 订单截图。"));
+            writeEvent(response.getOutputStream(), Map.of("error", "请上传大小合规的 PNG、JPEG 或 WebP 截图。"));
             return;
         }
-        writeOrderPreview(session, response, preview);
+        writeScreenshotReply(session, response, preview);
     }
 
     /**
@@ -189,26 +194,26 @@ public class AssistantController {
             writeEvent(response.getOutputStream(), Map.of("error", "订单草稿已过期或已更新，请重新上传截图。"));
             return;
         }
-        writeOrderPreview(session, response, screenshots.supplement(draft, request.message().strip()));
+        writeScreenshotReply(session, response, screenshots.supplement(draft, request.message().strip()));
     }
 
     /**
-     * 写入购买预览、确认选项或待补充草稿标识，浏览器无需持有订单字段。
+     * 写入截图回复及可选的确认选项或待补充草稿标识。
      *
      * @param session 绑定草稿和确认项的浏览器会话
      * @param response 逐行 JSON 响应
-     * @param preview 应用服务返回的购买预览
+     * @param preview 应用服务返回的截图回复
      * @throws IOException HTTP 响应无法写入时抛出
      */
-    private void writeOrderPreview(HttpSession session, HttpServletResponse response,
-                                   AssistantScreenshotService.Preview preview) throws IOException {
-        UUID draftId = AssistantChatConfirmations.publishDraft(session, preview.draft());
+    private void writeScreenshotReply(HttpSession session, HttpServletResponse response,
+                                      AssistantScreenshotService.Preview preview) throws IOException {
+        UUID draftId = AssistantChatConfirmations.publishOrder(session, preview.draft(), preview.confirmation());
         prepareStream(response);
         ServletOutputStream output = response.getOutputStream();
         writeEvent(output, Map.of("delta", preview.summary()));
         if (preview.confirmation() != null) {
             writeEvent(output, Map.of("confirmations",
-                    AssistantChatConfirmations.publish(session, List.of(preview.confirmation()))));
+                    List.of(AssistantChatConfirmations.option(draftId, preview.confirmation()))));
         }
         writeEvent(output, draftId == null ? Map.of("done", true) : Map.of("done", true, "orderDraftId", draftId));
     }
@@ -240,9 +245,19 @@ public class AssistantController {
             return ResponseEntity.status(HttpStatus.CONFLICT)
                     .body(objectMapper.createObjectNode().put("error", "操作已确认或失效，请在聊天中重新发起。"));
         }
-        String resultJson = confirmation.inventoryCommand() == null
-                ? assistant.confirm(confirmation) : screenshots.save(confirmation.inventoryCommand(), confirmation.inventoryNames());
-        JsonNode result = objectMapper.readTree(resultJson);
+        JsonNode result;
+        if (confirmation.inventoryCommand() == null) {
+            result = objectMapper.readTree(assistant.confirm(confirmation));
+        } else {
+            var saved = screenshots.save(confirmation.inventoryCommand(), confirmation.inventoryNames());
+            if (saved.inventorySyncFailed()) {
+                var purchaseOnly = new AssistantToolGateway.Confirmation(null, "确认保存且不同步库存", "",
+                        confirmation.inventoryCommand(), Set.of(), List.of());
+                var option = AssistantChatConfirmations.publish(session, List.of(purchaseOnly)).get(0);
+                saved.body().putObject("saveWithoutInventory").put("id", option.id().toString()).put("label", option.label());
+            }
+            result = saved.body();
+        }
         return ResponseEntity.status(result.hasNonNull("error") ? HttpStatus.BAD_REQUEST : HttpStatus.OK).body(result);
     }
 
@@ -258,7 +273,7 @@ public class AssistantController {
     /**
      * @Author: jtxw
      * @Date: 2026/11/20 20:23:47
-     * @Description: 聊天截图输入，仅包含当前订单截图和购买说明
+     * @Description: 聊天截图输入，包含商品或订单截图和可选说明
      * @param message 可选说明，例如用户明确提供的购买日期
      * @param imageBase64 当前截图的 data URL，非空且大小受限
      */
@@ -334,9 +349,11 @@ public class AssistantController {
      * @Description: 网页聊天的 REST 请求，承载当前问题和有上限的历史问答
      * @param message 当前问题，不能为空且长度受限
      * @param history 已完成的问答，最多四轮，允许省略
+     * @param orderDraftId 当前可更正的截图订单标识，允许省略
      */
     public record ChatRequest(@NotBlank @Size(max = MAX_QUESTION_LENGTH) String message,
-                              @Size(max = MAX_HISTORY_TURNS) List<@NotNull @Valid HistoryTurn> history) {
+                              @Size(max = MAX_HISTORY_TURNS) List<@NotNull @Valid HistoryTurn> history,
+                              UUID orderDraftId) {
     }
 
     /**

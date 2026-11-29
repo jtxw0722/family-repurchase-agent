@@ -14,8 +14,9 @@ import java.math.BigDecimal;
  * @param historicalMedian 历史单价中位数，单位元/standardUnit，无样本时为空
  * @param latestUnitPrice 最近一笔有日期的有效购买单价，单位元/standardUnit，没有可定位的记录时为空
  * @param latestPurchaseDate 最近一笔有效购买的日期，格式 yyyy-MM-dd，没有可定位的记录时为空
+ * @param sampleCount 参与统计的可比购买记录数
  */
 public record PriceOverviewItem(String normalizedName, String category, String standardUnit,
                                 BigDecimal historicalMin, BigDecimal historicalMedian,
-                                BigDecimal latestUnitPrice, String latestPurchaseDate) {
+                                BigDecimal latestUnitPrice, String latestPurchaseDate, int sampleCount) {
 }

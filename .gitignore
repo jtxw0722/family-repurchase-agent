@@ -57,3 +57,6 @@ __pycache__/
 .claude/
 .codex/
 mcp-server.json
+
+# Local-only scripts
+scripts/local/

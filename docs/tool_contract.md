@@ -1,667 +1,175 @@
-# Tool Contract
+# MCP 工具契约
 
-本文定义 Family Repurchase Agent 当前版本暴露给 Agent Host 的 **MCP tools 契约**。
+应用通过 `/mcp` 提供 Streamable HTTP 工具。客户端可用 `tools/list` 获取当前输入和输出 Schema。下表列出的 REST 接口与 MCP 调用共用应用服务。连接和调试方式见 [MCP 客户端接入](mcp-clients.md)。
 
-Family Repurchase Agent 在主应用内通过 Streamable HTTP 的 `/mcp` 暴露工具。Claude Code、Codex、OpenClaw 等 MCP 客户端通过该入口发现并调用工具。
+| 工具 | 用途 | 对应 REST |
+| --- | --- | --- |
+| `import_file` | 导入服务器上的订单文件 | `POST /api/tools/import-file` |
+| `record_purchase` | 预览或保存结构化购买记录 | `POST /api/tools/record-purchase` |
+| `compare_price` | 查询价格基准或比较当前报价 | `POST /api/tools/compare-price` |
+| `search_purchase_records` | 检索原始购买记录 | `POST /api/tools/purchase-records/search` |
+| `get_inventory` | 查询指定商品的预计库存 | `POST /api/inventory/lookup` |
+| `generate_report` | 写入月度 Markdown 报告 | `POST /api/tools/generate-report` |
 
-当前 MCP tools：
+## 通用约定
 
-* `import_file`
-* `record_purchase`
-* `compare_price`
-* `search_purchase_records`
-* `get_inventory`
-* `generate_report`
+成功时 `isError=false`，`structuredContent` 包含结构化结果，`content` 同时提供该结果的 JSON 文本。客户端优先读取 `structuredContent`。业务失败时 `isError=true`，错误说明在 `content` 中。错误文案可能变化，当前没有可供程序分支使用的稳定业务错误码。
 
-本文重点说明：
+`owner` 表示订单归属人，用于溯源和辅助查重。`search_purchase_records` 可按归属人过滤。`compare_price` 使用全家庭的有效历史样本。
 
-* MCP tool name
-* inputSchema
-* structuredContent
-* warnings
-* evidence
-* Agent Host 输出要求
-* 当前错误形态与后续建议错误码
+## `import_file`
 
-MCP 和 REST 各自接收请求，并调用同一套 Spring Boot 应用服务。下文列出的 REST 路径可用于排障和对照响应。
+`filePath` 为必填字符串，指向运行应用的主机上的 `.csv`、`.xlsx` 或 `.xls` 普通文件。相对路径以服务端工作目录为起点。校验以文件解析后的真实路径为准。默认允许 `examples`、`data/imports` 和 `imports`，可用 `FAMILY_AGENT_IMPORT_ALLOWED_DIRS` 覆盖。`owner` 可省略，提供时须为非空字符串。
 
----
+```json
+{"filePath":"examples/sample_orders.csv","owner":"demo"}
+```
 
-## 1. 通用约定
+| 返回字段 | 含义 |
+| --- | --- |
+| `batchId` | 导入批次 ID |
+| `totalCount` | 文件中解析到的记录数 |
+| `importedCount` | 写入购买记录的数量 |
+| `reviewCount` | 新建的待复核项数量 |
+| `message` | 导入结果说明 |
 
-### 1.1 成功结果
+路径不存在、越出允许目录或文件格式不受支持时返回工具错误。调用成功后请展示导入和复核数量，必要时引导用户查看该批次。
 
-MCP tool 成功时返回：
+## `record_purchase`
 
-* `content`：面向 LLM / 用户可读的 JSON 文本；
-* `structuredContent`：MCP tool 的主结构化输出对象。字段值来自对应应用服务；
-* `isError = false`。
+录入已整理的购买信息。`dryRun` 为必填布尔值，`records` 为必填的非空数组。`dryRun=true` 只返回归一化和复核预览，`dryRun=false` 保存购买记录和复核项。实际保存时会再次校验，并检查历史库中的疑似重复。该工具只处理购买记录，库存同步是独立操作。
 
-Agent Host 应优先基于 `structuredContent` 理解结果，不应只解析自然语言文本。
+### `records[]` 输入
 
-### 1.2 错误结果
-
-MCP tool 失败时返回：
-
-* `content`：错误说明文本；
-* `isError = true`。
-
-当前版本的错误返回以可读错误信息为主，尚未提供稳定的结构化 `error.code` 字段。
-
-推荐后续演进为：
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `productName` | string | 是 | 原始商品名称，不能为空 |
+| `price` | number | 是 | 本条记录的购买总价，人民币，须大于 0 |
+| `quantity` | number | 是 | 与总价对应的数量，须大于 0 |
+| `unit` | string | 是 | 数量单位，不能为空 |
+| `normalizedName` | string | 否 | 用户明确提供的归一化名称。省略时由后端匹配规则 |
+| `platform` | string | 否 | 购买平台，默认 `manual` |
+| `purchaseDate` | string | 否 | `yyyy-MM-dd` 或 `yyyy-MM-dd HH:mm:ss`。省略时使用服务端当天 |
+| `owner` | string | 否 | 订单归属人，默认 `jtxw` |
+| `shopName`、`sku`、`note`、`sourceText` | string | 否 | 店铺、规格、备注、自然语言原文 |
+| `confirmOutOfRange` | boolean | 否 | 用户已确认接受超出历史价格区间的样本，默认 `false`。其他复核规则仍生效 |
 
 ```json
 {
-  "error": {
-    "code": "file_not_found",
-    "message": "filePath does not exist: examples/orders.csv"
-  }
-}
-```
-
-### 1.3 Agent Host 使用原则
-
-Agent Host 应遵守以下原则：
-
-* 不直接访问 SQLite；
-* 不直接访问 Repository 或 Domain Service；
-* 不绕过 Spring Boot 后端自行计算价格结论；
-* 不凭模型常识判断价格是否划算；
-* 判断当前价格是否值得买时，必须基于 `compare_price` 返回的 `current`、`baseline`、`decision`、`evidence` 和 `warnings`；
-* 查询历史最低价、历史中位价、历史平均价或价格基准线时，必须使用 `compare_price` 且只传 `productName`，不应误用 `generate_report`。
-
-### 1.4 owner 语义边界
-
-`owner` 表示订单归属人，用于溯源、检索过滤和重复检测辅助。默认价格基准、比价分析和规则维护均使用全家庭样本；只有明确传入 `owner` 过滤条件的原始记录检索、复核查询、规则建议候选或规则回填场景，才会缩小到指定订单归属人的样本范围。
-
----
-
-## 2. Tool: `import_file`
-
-### 2.1 作用
-
-导入本地 CSV / Excel 订单文件，并生成购买记录和待复核记录。
-
-该工具只读取用户主动提供的本地文件，不访问电商平台、不读取 Cookie、不爬取购物网站。
-
-### 2.2 当前实现映射
-
-工具与以下 REST 接口共用应用服务：
-
-```text
-POST /api/tools/import-file
-```
-
-### 2.3 MCP tool name
-
-```text
-import_file
-```
-
-### 2.4 输入参数
-
-| 字段         | 类型     | 必填 | 说明                  |
-| ---------- | ------ | -: | ------------------- |
-| `filePath` | string |  是 | 运行 Spring Boot 的主机上的 CSV / Excel 文件路径 |
-| `owner`    | string |  否 | 订单归属人，用于溯源和重复检测辅助；为空时由后端按导入规则处理 |
-
-示例：
-
-```json
-{
-  "filePath": "examples/sample_orders.csv",
-  "owner": "demo"
-}
-```
-
-### 2.5 输入约束
-
-`filePath` 必须满足：
-
-* 非空字符串；
-* 文件真实存在；
-* 指向普通文件；
-* 文件扩展名为 `.csv`、`.xlsx` 或 `.xls`；
-* 文件位于应用的允许导入目录内。默认允许工作目录下的 `examples`、`data/imports` 和 `imports`，可通过 `FAMILY_AGENT_IMPORT_ALLOWED_DIRS` 指定。
-
-### 2.6 structuredContent
-
-```json
-{
-  "batchId": 1,
-  "totalCount": 10,
-  "importedCount": 8,
-  "reviewCount": 2,
-  "message": "导入完成"
-}
-```
-
-字段说明：
-
-| 字段              | 类型     | 说明             |
-| --------------- | ------ | -------------- |
-| `batchId`       | number | 导入批次 ID        |
-| `totalCount`    | number | 文件中解析到的总记录数    |
-| `importedCount` | number | 成功写入本地数据库的记录数  |
-| `reviewCount`   | number | 导入后生成的待人工复核记录数 |
-| `message`       | string | 面向调用方展示的导入结果说明 |
-
-### 2.7 warnings
-
-当前 `import_file` 不单独返回 `warnings` 字段。
-
-异常样本会进入待复核流程，并通过 `reviewCount` 体现。
-
-### 2.8 evidence
-
-当前 `import_file` 不返回 `evidence` 字段。
-
-导入结果只返回批次、数量和复核统计。
-
-### 2.9 常见错误
-
-当前版本错误结果以 `isError = true` 和文本错误信息为主，尚未提供稳定的结构化 `error.code`。下表中的错误码为后续演进建议，不属于当前稳定契约。
-
-| 错误场景          | 当前错误信息特征                                               | 建议错误码                      |
-| ------------- | ------------------------------------------------------ | -------------------------- |
-| `filePath` 为空 | `filePath must be a non-empty string`                  | `invalid_input`            |
-| 文件不存在         | `filePath does not exist`                              | `file_not_found`           |
-| 路径解析失败        | `failed to resolve filePath`                           | `file_path_resolve_failed` |
-| 文件不在允许目录      | `filePath is outside allowed import directories`       | `file_path_not_allowed`    |
-| 不是普通文件        | `filePath must be a file`                              | `invalid_file_path`        |
-| 文件类型不支持       | `filePath must be a CSV or Excel file`                 | `unsupported_file_type`    |
-
----
-
-## 3. Tool: `compare_price`
-
-### 3.1 作用
-
-统一价格分析工具：只传 productName 时返回全家庭历史价格基准线；同时传 price、quantity、unit 时比较当前价格与全家庭历史购买记录。
-
-如果用户只是查询历史最低价、历史中位价、历史平均价或价格基准线，而没有提供当前价格，应调用 `compare_price` 且只传 `productName`。
-
-这是当前项目用于判断“当前价格是否值得买”的核心 tool。
-
-`compare_price` 不接收 `owner` 参数，不按订单归属人隔离价格基准。
-
-### 3.2 当前实现映射
-
-工具与以下 REST 接口共用应用服务：
-
-```text
-POST /api/tools/compare-price
-```
-
-### 3.3 MCP tool name
-
-```text
-compare_price
-```
-
-### 3.4 输入参数
-
-| 字段            | 类型     | 必填 | 说明                           |
-| ------------- | ------ | -: | ---------------------------- |
-| `productName` | string |  是 | 原始商品名称                       |
-| `price`       | number |  否 | 当前总价或实付金额；必须与 quantity、unit 同时提供或同时省略 |
-| `quantity`    | number |  否 | 当前数量；必须与 price、unit 同时提供或同时省略 |
-| `unit`        | string |  否 | 计量单位；必须与 price、quantity 同时提供或同时省略 |
-
-示例：
-
-```json
-{
-  "productName": "膨润土猫砂",
-  "price": 10.3,
-  "quantity": 5,
-  "unit": "kg"
-}
-```
-
-### 3.5 输入约束
-
-* `productName` 必须是非空字符串；
-* `price`、`quantity`、`unit` 全部省略时进入 baseline-only 模式；
-* `price`、`quantity`、`unit` 全部提供时进入 compare 模式；
-* `price` 必须大于 0；
-* `quantity` 必须大于 0；
-* `unit` 必须是非空字符串；
-* 不允许只提供 price、quantity、unit 中的一部分；半完整请求必须返回参数错误。
-
-### 3.6 structuredContent
-
-```json
-{
-  "mode": "compare",
-  "productName": "膨润土猫砂",
-  "normalizedName": "猫砂",
-  "current": {
-    "price": 10.3,
-    "quantity": 5.0,
-    "unit": "kg",
-    "unitPrice": 2.06,
-    "formula": "10.3 / 5 = 2.06"
-  },
-  "baseline": {
-    "sampleSize": 11,
-    "unit": "kg",
-    "historicalMin": 2.842222222222222,
-    "historicalMedian": 3.533333333333333,
-    "historicalAverage": 6.458363902179692,
-    "dateRange": {
-      "from": "2023-11-06",
-      "to": "2025-11-09"
-    }
-  },
-  "decision": {
-    "code": "good_price",
-    "text": "好价",
-    "reason": "当前单价 2.06 元/kg，历史最低单价 2.84 元/kg，历史中位数 3.53 元/kg，参与统计样本 11 条，本次判断为低于历史最低价或明显低于历史中位数。",
-    "confidence": "medium"
-  },
-  "evidence": {
-    "source": "local_purchase_history",
-    "sourceRecords": [],
-    "excludedRecordCount": 1,
-    "excludedReasons": [
-      "单位不一致：存在 1 条历史记录不是 kg，未参与本次价格判断。"
-    ],
-    "outliers": []
-  },
-  "warnings": [
-    "存在 1 条历史记录单位不是 kg，已排除，不参与本次价格判断。"
+  "dryRun": true,
+  "records": [
+    {"productName":"膨润土猫砂","price":89,"quantity":12,"unit":"kg","purchaseDate":"2026-05-04"}
   ]
 }
 ```
 
-### 3.7 字段说明
+### `structuredContent`
 
-#### 顶层字段
+| 字段 | 含义 |
+| --- | --- |
+| `dryRun` | 本次是否为预览 |
+| `savedCount` | 实际写入的购买记录数，预览时为 0 |
+| `reviewCount` | 预览时为预计生成的复核项数，保存时为实际生成数。同一记录可能有多项原因 |
+| `records` | 按输入顺序返回每条记录的处理结果 |
 
-| 字段               | 类型     | 说明        |
-| ---------------- | ------ | --------- |
-| `mode`           | string | `baseline_only` 或 `compare` |
-| `productName`    | string | 原始商品名称    |
-| `normalizedName` | string | 归一化后的商品名称 |
-| `current`        | object / null | 当前价格计算结果；baseline-only 模式为 null |
-| `baseline`       | object | 历史价格基准线   |
-| `decision`       | object / null | 价格判断结论；baseline-only 模式为 null |
-| `evidence`       | object | 支撑判断的证据   |
-| `warnings`       | array  | 风险提示      |
+每条结果包含 `recordId`（预览时为 `null`）、`productName`、`normalizedName`、`price`、处理后的 `quantity` 和 `unit`、`unitPrice`、`decision`、`reviewRequired` 和 `reviewReasons`。`decision` 为 `include` 或 `exclude`，表示是否纳入价格统计。保存成功也可能返回 `exclude`，例如疑似重复或单位无法可靠换算的记录。
 
-#### `current`
+Agent Host 应先用预览展示商品、数量、单位和复核原因，等用户确认后再提交保存请求。回答保存结果时，以实际返回的记录数和复核数为准。
 
-| 字段          | 类型     | 说明       |
-| ----------- | ------ | -------- |
-| `price`     | number | 当前总价     |
-| `quantity`  | number | 当前数量     |
-| `unit`      | string | 当前单位     |
-| `unitPrice` | number | 当前单位价格   |
-| `formula`   | string | 单位价格计算公式 |
+## `compare_price`
 
-#### `baseline`
-
-| 字段                  | 类型            | 说明          |
-| ------------------- | ------------- | ----------- |
-| `sampleSize`        | number        | 参与统计的历史样本数量 |
-| `unit`              | string        | 历史统计统一单位    |
-| `historicalMin`     | number / null | 历史最低单位价格    |
-| `historicalMedian`  | number / null | 历史中位数单位价格   |
-| `historicalAverage` | number / null | 历史平均单位价格    |
-| `dateRange`         | object / null | 历史样本日期范围    |
-
-`dateRange` 结构：
+`productName` 必填。只传商品名称时查询历史基准，返回 `mode=baseline_only`。同时传入人民币总价 `price`、总数量 `quantity` 和 `unit` 时比较报价，返回 `mode=compare`。三个报价字段必须同时提供或同时省略，价格和数量须为正数，单位须为非空字符串。
 
 ```json
-{
-  "from": "2023-11-06",
-  "to": "2025-11-09"
-}
+{"productName":"猫砂"}
 ```
-
-#### `decision`
-
-| 字段           | 类型     | 说明       |
-| ------------ | ------ | -------- |
-| `code`       | string | 机器可读判断编码 |
-| `text`       | string | 用户可读判断文本 |
-| `reason`     | string | 判断原因     |
-| `confidence` | string | 判断置信度    |
-
-当前 `decision.code`：
-
-| code                | text | 说明                       |
-| ------------------- | ---- | ------------------------ |
-| `good_price`        | 好价   | 当前单位价格低于历史最低价，或明显低于历史中位数 |
-| `normal_price`      | 正常价格 | 当前单位价格接近历史中位数            |
-| `expensive`         | 偏贵   | 当前单位价格明显高于历史中位数          |
-| `insufficient_data` | 数据不足 | 没有足够历史样本形成可靠判断           |
-
-当前价格判断阈值为 MVP 阶段的启发式规则，后续可根据真实样本分布和用户反馈调整。默认配置如下：
-
-- `goodPriceMedianFactor = 0.92`：当前单位价格低于或等于历史中位数的 92%，即比历史中位数低约 8% 或更多时，可判断为 `good_price`
-- `expensivePriceMedianFactor = 1.12`：当前单位价格高于或等于历史中位数的 112%，即比历史中位数高约 12% 或更多时，可判断为 `expensive`
-
-未配置时使用默认值；如需调整，可通过 `application.yml` 配置覆盖，例如：
-
-```yaml
-family-agent:
-  price-decision:
-    good-price-median-factor: 0.86
-    expensive-price-median-factor: 1.21
-```
-
-当前 `confidence`：
-
-| confidence | 说明                     |
-| ---------- | ---------------------- |
-| `low`      | 历史样本不足，或无可用历史数据        |
-| `medium`   | 有可用历史样本，但当前版本暂不输出 high |
-
-### 3.8 warnings
-
-`warnings` 是字符串数组，用于提示价格判断的可靠性风险。
-
-当前可能出现的 warnings：
-
-| warning 场景 | 示例                                        |
-| ---------- | ----------------------------------------- |
-| 历史样本不足     | `历史记录不足 3 条，判断置信度较低。`                     |
-| 平均值明显高于中位数 | `历史平均值明显高于中位数，可能存在异常值，建议优先参考历史中位数和历史最低价。` |
-| 单位不一致样本被排除 | `存在 1 条历史记录单位不是 kg，已排除，不参与本次价格判断。`        |
-| 无历史记录      | `历史记录不足，无法形成可靠价格判断。`                      |
-
-Agent Host 在回答用户时必须保留 warnings 的含义，不应只输出“好价”或“偏贵”。
-
-### 3.9 evidence
-
-`evidence` 用于说明价格判断基于哪些历史样本。
-
-结构：
 
 ```json
-{
-  "source": "local_purchase_history",
-  "sourceRecords": [],
-  "excludedRecordCount": 1,
-  "excludedReasons": [],
-  "outliers": []
-}
+{"productName":"膨润土猫砂","price":49.9,"quantity":10,"unit":"kg"}
 ```
 
-字段说明：
+历史样本按归一化商品名称和相同计量单位筛选，只使用已纳入统计、未重复且总金额大于 0 的人民币记录。历史记录的币种未填写时按人民币处理。基准查询使用商品规则的标准单位，无法确定标准单位时返回工具错误。报价比较使用请求提供的单位，`kg` 与 `g` 等不同单位会分别统计。结果是同归一化商品的参考价，品牌、材质和 SKU 的可比性需结合实际商品核对。
 
-| 字段                    | 类型     | 说明                                |
-| --------------------- | ------ | --------------------------------- |
-| `source`              | string | 证据来源，当前为 `local_purchase_history` |
-| `sourceRecords`       | array  | 代表性历史样本                           |
-| `excludedRecordCount` | number | 被排除的历史记录数量                        |
-| `excludedReasons`     | array  | 排除原因                              |
-| `outliers`            | array  | 异常高价样本                            |
+### `structuredContent`
 
-`sourceRecords` 中的 `role`：
+| 字段 | 含义和子字段 |
+| --- | --- |
+| `mode` | `baseline_only` 或 `compare` |
+| `productName`、`normalizedName` | 请求的商品名和归一化名称 |
+| `current` | `price`、`quantity`、`unit`、`unitPrice` 和计算公式 `formula`。基准查询时为 `null` |
+| `baseline` | `sampleSize`、`unit`、`historicalMin`、`historicalMedian`、`historicalAverage`、`dateRange`（`from`、`to`）。没有可比记录时，样本数为 0，价格和日期范围为 `null` |
+| `decision` | `code`、`text`、`reason`、`confidence`。基准查询时为 `null` |
+| `evidence` | `source` 为 `local_purchase_history`。`sourceRecords` 提供代表性样本，`excludedRecordCount` 和 `excludedReasons` 描述因单位不同而排除的候选样本，`outliers` 列出高价异常样本 |
+| `warnings` | 文本数组，可提示样本偏少、单位不同、均价明显高于中位价或暂无可比样本 |
 
-| role             | 说明        |
-| ---------------- | --------- |
-| `historical_min` | 历史最低价样本   |
-| `median_sample`  | 历史中位数附近样本 |
-| `latest`         | 最近购买样本    |
+`evidence.sourceRecords` 和 `outliers` 中的条目包含 `recordId`、`role`、`purchaseDate`、`productName`、`price`、`quantity`、`unit`、`unitPrice`、`unitPriceUnit`、`originalQuantity`、`originalUnit` 和 `owner`。`role` 有 `historical_min`、`median_sample`、`latest` 和 `high_outlier`。代表性样本只覆盖历史记录的一部分。
 
-`outliers` 中的 `role`：
+### 决策规则
 
-| role           | 说明             |
-| -------------- | -------------- |
-| `high_outlier` | 明显高于历史中位数的高价样本 |
+| `decision.code` | 触发条件 |
+| --- | --- |
+| `insufficient_data` | 没有同口径的历史样本 |
+| `good_price` | 当前单价不高于历史最低价，或不高于历史中位价的 92% |
+| `expensive` | 未命中好价条件，且当前单价达到或超过历史中位价的 112% |
+| `normal_price` | 有历史样本，且未命中其他条件 |
 
-`sourceRecord` 结构：
+阈值可由 `family-agent.price-decision.good-price-median-factor` 和 `family-agent.price-decision.expensive-price-median-factor` 覆盖。少于 3 条可比样本时 `confidence=low`，其余为 `medium`。
+
+回答报价时引用当前单价、历史最低价和中位价、样本数、结论及相关 `warnings`。只问历史价格时，给出统计单位、日期范围、样本数和所需的历史价格。工具提示数据不足时按原意转述。
+
+## `search_purchase_records`
+
+按关键词只读检索原始订单样本，可用来核对店铺、规格和购买日期。结果可能包含未纳入价格统计的记录。查正式价格基准请调用 `compare_price`。
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `keyword` | string | 是 | 非空关键词，匹配商品名、SKU、分类或归一化名称 |
+| `productKeyword` | string 或 null | 否 | 商品关键词，匹配商品名、归一化名称或分类。与主关键词须命中同一条记录 |
+| `owner` | string 或 null | 否 | 订单归属人筛选，省略或空白时查询全家庭 |
+| `limit` | integer | 否 | 正整数，默认 20，大于 50 时按 50 处理 |
+| `fromDate`、`toDate` | string 或 null | 否 | 日期格式 `yyyy-MM-dd`，包含起止两天。开始日期不能晚于结束日期 |
 
 ```json
-{
-  "recordId": 34,
-  "role": "historical_min",
-  "purchaseDate": "2025-08-07",
-  "productName": "某品牌膨润土猫砂 4.5kg * 2",
-  "price": 25.58,
-  "quantity": 9.0,
-  "unit": "kg",
-  "unitPrice": 2.842222222222222,
-  "unitPriceUnit": "kg",
-  "originalQuantity": 9.0,
-  "originalUnit": "kg"
-}
+{"keyword":"鲜朗","productKeyword":"猫粮","limit":5,"fromDate":"2026-01-01","toDate":"2026-11-22"}
 ```
-
-Agent Host 可以引用 evidence 总结判断依据，但面向公开展示时应避免暴露真实订单标题、订单号、账号、地址等敏感信息。
-
-### 3.10 常见错误
-
-当前版本错误结果以 `isError = true` 和文本错误信息为主，尚未提供稳定的结构化 `error.code`。下表中的错误码为后续演进建议，不属于当前稳定契约。
-
-| 错误场景             | 当前错误信息特征                                               | 建议错误码                 |
-| ---------------- | ------------------------------------------------------ | --------------------- |
-| `productName` 为空 | `productName must be a non-empty string`               | `invalid_input`       |
-| `price` 不是正数     | `price must be a positive number`                      | `invalid_price`       |
-| `quantity` 不是正数  | `quantity must be a positive number`                   | `invalid_quantity`    |
-| `unit` 为空        | `unit must be a non-empty string`                      | `invalid_unit`        |
-
----
-
-## 4. Tool: `search_purchase_records`
-
-按关键词检索原始历史购买记录，用于排查 `compare_price` 无可靠基线、商品归一化遗漏、历史样本来源或订单明细。
-
-该工具返回原始订单样本，不生成可靠价格基线，也不能直接替代 `compare_price` 的价格判断。`owner` 只是订单归属过滤条件；不传、空字符串或 null 时检索全家庭原始记录。
-
-可用可选参数 `productKeyword` 将品牌和商品分开匹配。例如查询鲜朗猫粮时传 `{"keyword":"鲜朗","productKeyword":"猫粮","limit":1}`。两个关键词都须命中同一条记录。回答匹配的购买记录数时读取 `matchedCount`，其值不受 `limit` 影响。
-
-`scope = FAMILY` 表示全家庭原始记录检索范围；`scope = OWNER` 表示指定订单归属人的原始记录检索范围。二者都不是价格基准范围。
-
----
-
-## 5. Tool: `generate_report`
-
-### 5.1 作用
-
-根据指定月份生成本地 Markdown 复购品价格报告。
-
-报告文件写入本地 `reports/` 目录。
-
-### 5.2 当前实现映射
-
-工具与以下 REST 接口共用应用服务：
-
-```text
-POST /api/tools/generate-report
-```
-
-### 5.3 MCP tool name
-
-```text
-generate_report
-```
-
-### 5.4 输入参数
-
-| 字段      | 类型     | 必填 | 说明                 |
-| ------- | ------ | -: | ------------------ |
-| `month` | string |  是 | 报告月份，格式为 `yyyy-MM` |
-
-示例：
-
-```json
-{
-  "month": "2026-05"
-}
-```
-
-### 5.5 输入约束
-
-* `month` 必须是非空字符串；
-* 推荐格式为 `yyyy-MM`；
-* 当前版本主要按月份生成本地 Markdown 报告。
-
-### 5.6 structuredContent
-
-示例：
-
-```json
-{
-  "month": "2026-05",
-  "recordCount": 18,
-  "totalAmount": 1280.50,
-  "pendingReviewCount": 2,
-  "reportPath": "reports/2026-05.md",
-  "message": "报告生成完成"
-}
-```
-
-字段说明：
-
-| 字段                   | 类型     | 说明                  |
-| -------------------- | ------ | ------------------- |
-| `month`              | string | 报告月份                |
-| `recordCount`        | number | 纳入本次价格报告的记录数        |
-| `totalAmount`        | number | 纳入统计的金额合计           |
-| `pendingReviewCount` | number | 当前仍待人工复核的记录数        |
-| `reportPath`         | string | 生成的 Markdown 报告文件路径 |
-| `message`            | string | 面向调用方展示的报告生成结果说明 |
-
-### 5.7 warnings
-
-当前 `generate_report` 不单独返回 `warnings` 字段。
-
-如有待复核记录，通过 `pendingReviewCount` 体现。
-
-### 5.8 evidence
-
-当前 `generate_report` 不返回 `evidence` 字段。
-
-报告内容本身保存在 `reportPath` 指向的本地 Markdown 文件中。
-
-### 5.9 常见错误
-
-当前版本错误结果以 `isError = true` 和文本错误信息为主，尚未提供稳定的结构化 `error.code`。下表中的错误码为后续演进建议，不属于当前稳定契约。
-
-| 错误场景       | 当前错误信息特征                                               | 建议错误码                  |
-| ---------- | ------------------------------------------------------ | ---------------------- |
-| `month` 为空 | `month must be a non-empty string`                     | `invalid_month`        |
-| 月份格式非法     | 由后端报告服务或校验逻辑返回                                         | `invalid_month_format` |
-| 报告写入失败     | 文件写入异常                                                 | `report_write_failed`  |
-
----
-
-## 6. Agent Host 输出要求
-
-Agent Host 最终回复用户时，应遵守以下要求。
-
-### 6.1 `compare_price` compare 场景
-
-必须体现：
-
-* 当前单位价格；
-* 历史最低价；
-* 历史中位价；
-* 样本数量；
-* 判断结果；
-* 置信度；
-* warnings；
-* 必要时引用 evidence 中的代表性样本。
-
-不应只回答：
-
-```text
-可以买。
-```
-
-推荐回答结构：
-
-```text
-当前单价为 2.06 元/kg，低于历史最低价 2.84 元/kg，也低于历史中位价 3.53 元/kg。
-本次参与统计的历史样本为 11 条，判断结果为“好价”，置信度 medium。
-需要注意：存在 1 条单位不一致的历史记录已被排除。
-```
-
-### 6.2 `compare_price` baseline-only 场景
-
-必须体现：
-
-* 归一化商品名称；
-* 统计单位；
-* 历史最低价；
-* 历史中位价；
-* 历史平均价；
-* 样本数量；
-* 日期范围；
-* warnings；
-* 必要时引用 evidence 中的代表性样本。
-
-不应只回答：
-
-```text
-历史最低价是 2.84。
-```
-
-推荐回答结构：
-
-```text
-猫砂的历史价格基准线如下：统计单位为 kg，历史样本数为 11 条。
-历史最低单价为 2.84 元/kg，历史中位单价为 3.53 元/kg，历史平均单价为 6.46 元/kg。
-样本日期范围为 2023-11-06 至 2025-11-09。
-需要注意：存在 1 条单位不一致的历史记录已被排除。
-```
-
-### 6.3 `import_file` 场景
-
-必须体现：
-
-* 文件是否导入成功；
-* 总记录数；
-* 成功导入记录数；
-* 待复核记录数；
-* 如果有待复核记录，应提醒用户后续检查。
-
-### 6.4 `search_purchase_records` 场景
-
-必须体现结果来自原始记录检索，`owner` 只表示订单归属过滤条件，不能直接等同于价格基线。
-
-### 6.5 `generate_report` 场景
-
-必须体现：
-
-* 报告月份；
-* 统计记录数；
-* 总金额；
-* 待复核记录数；
-* 报告文件路径。
-
----
-
-## 7. Tool: `get_inventory`
-
-按规则库中的完整归一化名称查询一个商品的家庭库存。此工具只读，不更新库存、预测缓存或消耗速度分段。
-
-```json
-{"normalizedName":"猫砂"}
-```
-
-必填字段 `normalizedName` 会去掉首尾空白。工具按完整名称匹配，不执行商品别名或关键词归一化。名称为空或规则库无匹配项时返回工具错误。
 
 | 返回字段 | 含义 |
 | --- | --- |
-| `normalizedName`、`tracked` | 归一化名称及是否已创建库存档案。规则存在但未建档时 `tracked=false`，数量和日期为空。 |
-| `estimatedQuantity`、`unit` | 今日预计库存及其单位。数量为空表示未知，数值为零才表示库存为零。 |
-| `remainingDays` | 剩余完整自然日数，无法计算时为空。 |
-| `depletionDate`、`reminderDate` | 预计耗尽日和原计划提醒日，采用上海自然日，格式为 `yyyy-MM-dd`。 |
-| `status`、`estimateSource`、`estimatePending` | 当前状态、选中的自动或人工估算来源、是否等待可靠的消耗速度。 |
-| `snoozedUntil` | 设置的延后提醒日期，未设置时为空。是否正在延后以 `status` 为准。 |
+| `keyword` | 去除首尾空白后的主关键词 |
+| `scope`、`owner` | `FAMILY` 表示全家庭且 `owner=null`，`OWNER` 表示按归属人过滤 |
+| `matchedCount` | 符合全部筛选条件的记录总数，独立于 `limit` |
+| `returnedCount` | 本次返回的记录数 |
+| `records` | 按订单时间倒序返回的记录，无匹配时为空数组 |
+| `warnings` | 原始记录和价格统计口径的差异提示 |
 
-工具与 `POST /api/inventory/lookup` 共用库存查询服务。Agent Host 使用 `structuredContent` 回答时，应保留单位、未知状态及延后提醒信息。
+每条记录包含 `recordId`、`orderTime`、`platform`、`owner`、`productName`、`sku`、`category`、`subCategory`、`quantity`、`unit`、`totalAmount`、`currency`、`normalizedName`、`unitPrice` 和 `shopName`。除 `productName` 外，这些明细字段可为 `null`。回答「买过几次」时使用 `matchedCount`，引用具体商品时以实际返回的记录为准。
 
-## 当前限制
+## `get_inventory`
 
-- 错误返回尚未提供稳定的结构化 `error.code`；
-- `warnings` 目前是文本数组，尚未提供机器可读 warning code；
-- `import_file` 和 `generate_report` 当前不返回独立 `warnings` / `evidence` 字段；
-- `generate_report` 当前主要返回报告路径，暂不返回报告摘要。
-- `compare_price` 在 baseline-only 模式下返回历史基准线和代表性 evidence，暂不返回完整历史明细列表。
+传入规则库中的完整归一化名称 `normalizedName`，例如 `{"normalizedName":"猫砂"}`。工具去除首尾空白后按名称匹配，未知名称会返回工具错误。此查询不会更新库存、预测缓存或消耗速度。
+
+| 返回字段 | 含义 |
+| --- | --- |
+| `normalizedName`、`tracked` | 归一化名称及是否已建立库存档案 |
+| `estimatedQuantity`、`unit` | 今日预计库存及其单位。数量为 `null` 表示未知，0 表示库存为零 |
+| `remainingDays` | 剩余完整自然日数，未知时为 `null` |
+| `depletionDate`、`reminderDate` | 预计耗尽日期和原计划提醒日期，采用上海自然日，格式为 `yyyy-MM-dd` |
+| `status`、`estimateSource`、`estimatePending` | 当前状态、消耗估算来源（`AUTO`、`MANUAL` 或 `null`）及是否等待可靠消耗速度 |
+| `snoozedUntil` | 提醒延后日期，未设置时为 `null`。是否处于延后状态以 `status` 为准 |
+
+规则存在但尚未建档时，`tracked=false`，数量和日期为 `null`。回答时保留单位、估算状态和延后信息。
+
+## `generate_report`
+
+传入必填字符串 `month`，格式为 `yyyy-MM`，月份须为 01 至 12。例如 `{"month":"2026-05"}`。默认写入服务端工作目录下的 `reports/<month>.md`，可通过 `family-agent.reports-dir` 修改目录。该月无可统计记录时也会生成报告。
+
+| 返回字段 | 含义 |
+| --- | --- |
+| `month` | 报告月份 |
+| `recordCount` | 纳入该月报告的购买记录数 |
+| `totalAmount` | 纳入该月报告的金额合计 |
+| `pendingReviewCount` | 当前全库待复核项数 |
+| `reportPath` | 服务端上的 Markdown 文件路径 |
+| `message` | 报告生成结果说明 |
+
+回答时可展示月份、记录数、金额、待复核数和报告路径。完整报告正文保存在服务端文件中。

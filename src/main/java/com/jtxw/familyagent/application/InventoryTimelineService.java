@@ -43,9 +43,16 @@ public class InventoryTimelineService {
     public void receive(long id, BigDecimal quantity, LocalDate received, String key) {
         var item = repository.find(id);
         LocalDate anchor = date(item.get("anchor_at"));
-        if (anchor != null && item.get("anchor_quantity") == null) { throw new IllegalArgumentException("库存未知，请先确认当前数量"); }
-        if (received.isAfter(today()) || (anchor != null && received.isBefore(anchor))) {
-            throw new IllegalArgumentException("入库日期早于最近库存确认日或在未来，请核对当前数量");
+        if (anchor != null && item.get("anchor_quantity") == null) {
+            throw new IllegalArgumentException("库存基准数量未知，请先在库存详情中确认当前数量。");
+        }
+        LocalDate today = today();
+        if (received.isAfter(today)) {
+            throw new IllegalArgumentException("入库日期 %s 晚于今天（%s），请核对日期。".formatted(received, today));
+        }
+        if (anchor != null && received.isBefore(anchor)) {
+            throw new IllegalArgumentException("入库日期 %s 早于库存基准日 %s。"
+                    .formatted(received, anchor));
         }
         repository.update("INSERT INTO inventory_receipts(inventory_item_id,received_date,quantity,request_key,created_at) VALUES(?,?,?,?,?)",
                 id, received.toString(), text(quantity), key, now());

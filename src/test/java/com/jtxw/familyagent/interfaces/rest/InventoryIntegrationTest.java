@@ -138,7 +138,7 @@ class InventoryIntegrationTest {
     @Test
     void dashboardGroupsAlertsWithoutRefreshingStoredPredictions() throws Exception {
         create(90001, "0", "kg");
-        long litter = create(90002, "5", "kg").get("id").asLong();
+        long litter = create(90002, "4", "kg").get("id").asLong();
         action(litter, "settings", Map.of("source", "MANUAL", "referenceQuantity", "1",
                 "referenceUnit", "kg", "referenceDays", "1", "leadDays", 3));
         var savedPredictions = jdbc.queryForList("SELECT * FROM replenishment_predictions ORDER BY inventory_item_id");
@@ -148,13 +148,26 @@ class InventoryIntegrationTest {
         assertThat(alerts.size()).isEqualTo(2);
         assertThat(alerts.get(0).get("normalizedName").asText()).isEqualTo("测试猫粮");
         assertThat(alerts.get(0).get("immediate").asBoolean()).isTrue();
+        assertThat(alerts.get(0).get("outOfStock").asBoolean()).isTrue();
         assertThat(alerts.get(1).get("normalizedName").asText()).isEqualTo("测试猫砂");
         assertThat(alerts.get(1).get("immediate").asBoolean()).isFalse();
-        assertThat(alerts.get(1).get("remainingDays").asInt()).isEqualTo(5);
+        assertThat(alerts.get(1).get("outOfStock").asBoolean()).isFalse();
+        assertThat(alerts.get(1).get("remainingDays").asInt()).isEqualTo(4);
+        LocalDate today = LocalDate.now(ZoneId.of("Asia/Shanghai"));
+        assertThat(alerts.get(1).get("reminderDate").asText()).isEqualTo(today.plusDays(1).toString());
+        assertThat(alerts.get(1).get("depletionDate").asText()).isEqualTo(today.plusDays(4).toString());
         assertThat(jdbc.queryForList("SELECT * FROM replenishment_predictions ORDER BY inventory_item_id"))
                 .isEqualTo(savedPredictions);
         assertThat(jdbc.queryForList("SELECT * FROM inventory_consumption_rates ORDER BY inventory_item_id, effective_date"))
                 .isEqualTo(savedRates);
+
+        action(litter, "settings", Map.of("source", "MANUAL", "referenceQuantity", "1",
+                "referenceUnit", "kg", "referenceDays", "1", "leadDays", 4));
+        var due = getJson("/replenishment-overview").get(1);
+        assertThat(due.get("normalizedName").asText()).isEqualTo("测试猫砂");
+        assertThat(due.get("reminderDate").asText()).isEqualTo(today.toString());
+        assertThat(due.get("immediate").asBoolean()).isTrue();
+        assertThat(due.get("outOfStock").asBoolean()).isFalse();
 
         action(litter, "snooze", Map.of("snoozeDays", 3));
         assertThat(getJson("/replenishment-overview").size()).isEqualTo(1);

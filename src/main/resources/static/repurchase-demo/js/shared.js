@@ -162,7 +162,8 @@ export function renderTable(columns, rows) {
     rows.forEach(function (row) {
         html += '<tr' + (row.ruleCode ? ' class="rule-row" data-rule-code="' + htmlEscape(row.ruleCode) + '"' : '') + '>';
         columns.forEach(function (column) {
-            html += '<td' + (column.wrap ? ' class="wrap"' : '') + '>' + htmlEscape(tableCell(row, column)) + '</td>';
+            var title = column.title && column.title(row);
+            html += '<td' + (column.wrap ? ' class="wrap"' : '') + (title ? ' title="' + htmlEscape(title) + '"' : '') + '>' + htmlEscape(tableCell(row, column)) + '</td>';
         });
         html += '</tr>';
     });
@@ -171,7 +172,7 @@ export function renderTable(columns, rows) {
 }
 
 export function formatSourceType(value) {
-    var map = { historical_min: '历史最低', median_sample: '历史中位', latest: '最近购买', current: '本次购买', baseline: '基准样本' };
+    var map = { historical_min: '历史最低', median_sample: '中位价参考样本', latest: '最近购买', current: '本次购买', baseline: '基准样本' };
     return map[String(value || '').toLowerCase()] || display(value);
 }
 

@@ -14,7 +14,9 @@ import java.time.LocalDate;
  * @param remainingDays 剩余完整自然日数，不小于零，无可靠估算时为空
  * @param depletionDate 预计耗尽的上海自然日，无可靠估算时为空
  * @param reminderDate 按提前天数计算的提醒日期，无可靠估算时为空
+ * @param outOfStock 当前估算库存为零
  */
 public record ReplenishmentOverviewItem(String normalizedName, boolean immediate, String status,
-                                        BigDecimal remainingDays, LocalDate depletionDate, LocalDate reminderDate) {
+                                        BigDecimal remainingDays, LocalDate depletionDate, LocalDate reminderDate,
+                                        boolean outOfStock) {
 }

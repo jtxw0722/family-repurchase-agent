@@ -117,11 +117,13 @@ public class InventoryApplicationService {
     private ReplenishmentOverviewItem replenishmentItem(long id) {
         var result = projectReadOnly(id);
         String status = (String) result.get("status");
+        BigDecimal quantity = decimal(result, "estimated_quantity");
         return switch (status) {
             case REPLENISH_NOW, REPLENISH_SOON, DEPLETION_OVERDUE, OUT_OF_STOCK ->
                     new ReplenishmentOverviewItem((String) result.get("normalized_name"),
                             !REPLENISH_SOON.equals(status), status, (BigDecimal) result.get("remaining_days"),
-                            (LocalDate) result.get("depletion_date"), (LocalDate) result.get("reminder_date"));
+                            (LocalDate) result.get("depletion_date"), (LocalDate) result.get("reminder_date"),
+                            quantity != null && quantity.signum() == 0);
             default -> null;
         };
     }

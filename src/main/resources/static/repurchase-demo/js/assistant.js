@@ -84,7 +84,9 @@ export function initAssistant() {
     const form = document.getElementById('assistant-form');
     const dropZone = form.closest('.assistant-panel');
     const input = document.getElementById('assistant-message');
+    const defaultPlaceholder = input.placeholder;
     const messages = document.getElementById('assistant-messages');
+    const starters = document.getElementById('assistant-starters');
     const sendButton = document.getElementById('assistant-send');
     const status = document.getElementById('assistant-status');
     const attach = document.getElementById('assistant-attach');
@@ -95,7 +97,13 @@ export function initAssistant() {
     const history = [];
     let selectedImage = null;
     let selectedDraft = null;
+    let editableOrder = null;
     let dragDepth = 0;
+
+    function updateShortcutVisibility() {
+        starters.hidden = messages.childElementCount > 0;
+    }
+    updateShortcutVisibility();
 
     function clearAttachment() {
         selectedImage = null;
@@ -103,13 +111,15 @@ export function initAssistant() {
         imageInput.value = '';
         attachment.hidden = true;
         imageName.textContent = '';
+        imageName.classList.remove('muted-note');
+        input.placeholder = defaultPlaceholder;
         removeImage.textContent = '移除截图';
     }
 
     function selectImage(files) {
         if (sendButton.disabled || !files.length) return;
         if (files.length !== 1) {
-            status.textContent = '一次只能添加一张订单截图。';
+            status.textContent = '一次只能添加一张截图。';
             return;
         }
         const file = files[0];
@@ -124,8 +134,22 @@ export function initAssistant() {
         status.textContent = '';
     }
 
+    starters.addEventListener('click', event => {
+        const button = event.target.closest('button');
+        if (!button || starters.hidden || sendButton.disabled) return;
+        const draft = input.value;
+        const separator = draft && !draft.endsWith('\n') ? '\n' : '';
+        const prompt = separator + button.textContent.trim();
+        input.focus();
+        if (draft.length + prompt.length > input.maxLength) {
+            status.textContent = '输入内容接近字数上限，请留出空间后再添加快捷提问。';
+            return;
+        }
+        input.setRangeText(prompt, draft.length, draft.length, 'end');
+    });
     attach.addEventListener('click', () => imageInput.click());
     removeImage.addEventListener('click', () => {
+        if (selectedDraft) editableOrder = null;
         clearAttachment();
         status.textContent = '';
     });
@@ -171,7 +195,7 @@ export function initAssistant() {
         return {item, bubble};
     }
 
-    function appendConfirmations(reply, confirmations, turn) {
+    function appendConfirmations(reply, confirmations, turn, orderDraft) {
         if (!confirmations.length) return;
         const shouldFollow = messages.scrollHeight - messages.clientHeight - messages.scrollTop <= SCROLL_TOLERANCE;
         for (const {id, label, details, purchasePreviews} of confirmations) {
@@ -204,79 +228,137 @@ export function initAssistant() {
             button.className = 'btn btn-secondary btn-small';
             button.textContent = label;
             const feedback = document.createElement('p');
+            feedback.className = 'assistant-confirmation-feedback';
             feedback.setAttribute('role', 'status');
-            button.addEventListener('click', async () => {
-                button.disabled = true;
+            const draft = orderDraft?.id === id ? orderDraft : null;
+            if (draft) {
+                draft.confirmButton = button;
+                draft.feedback = feedback;
+            }
+            async function submitConfirmation(confirmationId, actionButton, purchaseOnly = false) {
+                actionButton.disabled = true;
+                delete feedback.dataset.state;
                 feedback.textContent = '正在提交…';
                 try {
                     const response = await fetch(CONFIRM_TOOL_ENDPOINT, {
                         method: 'POST',
                         headers: {'Content-Type': 'application/json', Accept: 'application/json'},
-                        body: JSON.stringify({id})
+                        body: JSON.stringify({id: confirmationId})
                     });
                     const result = await response.json();
-                    if (!response.ok) throw new Error(result?.error || '操作失败。');
-                    feedback.textContent = confirmationMessage(result);
-                    if (typeof result.inventorySyncedCount === 'number') {
-                        feedback.classList.add('assistant-confirmation-result');
+                    if (!response.ok) {
+                        const fallback = result?.saveWithoutInventory;
+                        if (draft && !purchaseOnly && fallback?.id && fallback.label) {
+                            const fallbackButton = document.createElement('button');
+                            fallbackButton.type = 'button';
+                            fallbackButton.className = button.className;
+                            fallbackButton.textContent = fallback.label;
+                            fallbackButton.addEventListener('click', () => submitConfirmation(fallback.id, fallbackButton, true));
+                            draft.buttonRow.append(fallbackButton);
+                        }
+                        throw new Error(result?.error || '操作失败。');
                     }
-                    turn.answer = (feedback.textContent + '\n' + turn.answer).slice(0, MAX_HISTORY_ANSWER_LENGTH);
+                    feedback.dataset.state = 'success';
+                    feedback.textContent = purchaseOnly
+                        ? `保存 ${result.savedCount} 条购买记录，未同步库存，待复核 ${result.reviewCount} 条。`
+                        : confirmationMessage(result);
                 } catch (error) {
+                    feedback.dataset.state = 'error';
                     feedback.textContent = error instanceof TypeError ? '连接中断，请核对购买记录后再试。' : error.message;
                 }
+                turn.answer = (feedback.textContent + '\n' + turn.answer).slice(0, MAX_HISTORY_ANSWER_LENGTH);
+            }
+            button.addEventListener('click', () => {
+                if (draft) retireOrderDraft(draft);
+                submitConfirmation(id, button);
             });
-            action.append(button, feedback);
+            if (draft) {
+                const buttons = document.createElement('div');
+                buttons.className = 'assistant-confirmation-buttons';
+                buttons.append(button);
+                draft.buttonRow = buttons;
+                action.append(buttons, feedback);
+            } else {
+                action.append(button, feedback);
+            }
             reply.item.appendChild(action);
         }
         if (shouldFollow) messages.scrollTop = messages.scrollHeight;
     }
 
+    function retireOrderDraft(draft, message) {
+        draft.button.disabled = true;
+        if (draft.confirmButton) draft.confirmButton.disabled = true;
+        if (message && draft.feedback && !draft.feedback.textContent) draft.feedback.textContent = message;
+        if (editableOrder === draft) editableOrder = null;
+        if (selectedDraft === draft) clearAttachment();
+    }
+
     function selectOrderDraft(draft) {
         clearAttachment();
         selectedDraft = draft;
-        imageName.textContent = '正在补充订单信息';
+        imageName.textContent = draft.confirmButton ? '正在更正订单信息' : '正在补充订单信息';
+        imageName.classList.add('muted-note');
+        input.placeholder = draft.confirmButton ? '输入要更正的订单信息' : '回复要补充的订单信息';
         removeImage.textContent = '切回普通聊天';
         attachment.hidden = false;
     }
 
-    function appendOrderDraft(reply, id) {
+    function appendOrderDraft(reply, draft) {
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'btn btn-secondary btn-small';
-        button.textContent = '补充订单信息';
-        const draft = {id, button};
+        button.textContent = draft.confirmButton ? '更正订单信息' : '补充订单信息';
+        draft.button = button;
         button.addEventListener('click', () => {
             if (sendButton.disabled) return;
             selectOrderDraft(draft);
-            status.textContent = '';
+            status.textContent = draft.confirmButton ? '请按「商品名称：值」「店铺：值」等格式逐行填写。' : '';
             input.focus();
         });
-        const action = document.createElement('div');
-        action.className = 'assistant-confirmation';
-        action.append(button);
-        reply.item.append(action);
-        selectOrderDraft(draft);
+        editableOrder = draft;
+        if (draft.buttonRow) {
+            draft.buttonRow.append(button);
+        } else {
+            const action = document.createElement('div');
+            action.className = 'assistant-confirmation';
+            action.append(button);
+            reply.item.append(action);
+            selectOrderDraft(draft);
+        }
         messages.scrollTop = messages.scrollHeight;
     }
+
+    input.addEventListener('keydown', event => {
+        if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey
+                || event.isComposing || event.keyCode === 229) return;
+        event.preventDefault();
+        if (!event.repeat && !sendButton.disabled) form.requestSubmit(sendButton);
+    });
 
     form.addEventListener('submit', async event => {
         event.preventDefault();
         const question = input.value.trim();
         const image = selectedImage;
         const draft = selectedDraft;
+        const previousOrder = draft || (!image ? editableOrder : null);
         if (sendButton.disabled) return;
         if (!question && !image) {
-            status.textContent = draft ? '请先输入要补充的信息。' : '请输入消息或上传订单截图。';
+            status.textContent = draft ? '请先输入要补充的信息。' : '请输入消息或上传截图。';
             return;
         }
         // 原图只上传一次；订单追问由后续纯文字请求继续处理。
-        if (image) clearAttachment();
+        if (image) {
+            editableOrder = null;
+            clearAttachment();
+        }
 
-        const displayedQuestion = image ? [question, '订单截图 · ' + image.name].filter(Boolean).join('\n') : question;
+        const displayedQuestion = image ? [question, '截图 · ' + image.name].filter(Boolean).join('\n') : question;
         const pendingMessage = appendMessage('user', image ? question : displayedQuestion);
-        const waitingLabel = image ? '正在识别订单截图…' : draft ? '正在更新订单预览…' : '正在等待回复…';
+        const waitingLabel = image ? '正在识别截图…' : draft ? '正在更新订单预览…' : '正在等待回复…';
         const reply = appendMessage('assistant', waitingLabel);
         reply.bubble.classList.add('assistant-reply--waiting');
+        updateShortcutVisibility();
         messages.scrollTop = messages.scrollHeight;
         input.value = '';
         input.readOnly = true;
@@ -300,12 +382,12 @@ export function initAssistant() {
 
         try {
             let endpoint = CHAT_ENDPOINT;
-            let body = {message: question, history};
+            let body = {message: question, history, orderDraftId: previousOrder?.id};
             if (image) {
                 const imageBase64 = await readImage(image);
                 const thumbnail = document.createElement('img');
                 thumbnail.className = 'assistant-screenshot';
-                thumbnail.alt = '已发送的订单截图';
+                thumbnail.alt = '已发送的截图';
                 thumbnail.addEventListener('load', () => {
                     if (reply.bubble.classList.contains('assistant-reply--waiting')) messages.scrollTop = messages.scrollHeight;
                 }, {once: true});
@@ -324,9 +406,8 @@ export function initAssistant() {
             }).catch(() => {
                 throw new Error('聊天连接失败，请重试。');
             });
-            if (draft && response.status === 409) {
-                draft.button.disabled = true;
-                clearAttachment();
+            if (previousOrder && response.status === 409) {
+                retireOrderDraft(previousOrder, '订单预览已失效。');
             }
             const finalEvent = await readAssistantStream(response, delta => {
                 answer += delta;
@@ -345,9 +426,9 @@ export function initAssistant() {
             if (history.length > MAX_HISTORY_TURNS) history.shift();
             completed = true;
             nextDraftId = finalEvent.orderDraftId;
-            if (draft) {
-                draft.button.disabled = true;
-                clearAttachment();
+            if (draft || nextDraftId) reply.bubble.classList.add('muted-note');
+            if (previousOrder && nextDraftId) {
+                retireOrderDraft(previousOrder, '请使用更新后的订单预览。');
             }
             status.textContent = '';
         } catch (error) {
@@ -355,13 +436,15 @@ export function initAssistant() {
         } finally {
             if (frame !== null) cancelAnimationFrame(frame);
             if (answer.trim()) renderReply();
-            if (completed) appendConfirmations(reply, confirmations, turn);
-            if (nextDraftId) appendOrderDraft(reply, nextDraftId);
+            const nextDraft = nextDraftId ? {id: nextDraftId} : null;
+            if (completed) appendConfirmations(reply, confirmations, turn, nextDraft);
+            if (nextDraft) appendOrderDraft(reply, nextDraft);
             // 保留已显示的片段，只有正常结束的问答才进入后续上下文。
             if (!completed) {
                 if (!answer.trim()) {
                     pendingMessage.item.remove();
                     reply.item.remove();
+                    updateShortcutVisibility();
                 }
                 input.value = question;
             }

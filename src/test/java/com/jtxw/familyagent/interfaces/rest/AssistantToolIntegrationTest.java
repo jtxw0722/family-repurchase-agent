@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -36,6 +37,7 @@ import java.util.stream.StreamSupport;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -85,6 +87,9 @@ class AssistantToolIntegrationTest {
     /** 应用侧 JSON 转换器。 */
     @Autowired
     private ObjectMapper objectMapper;
+
+    @Autowired
+    private JdbcTemplate jdbc;
 
     /**
      * 使用隔离库和模拟模型，防止测试调用实际供应商或读取家庭库。
@@ -157,6 +162,23 @@ class AssistantToolIntegrationTest {
         assertThat(price.path("baseline").path("historicalMin").decimalValue()).isEqualByComparingTo("6.8");
         assertThat(price.has("evidence")).isFalse();
         assertThat(readJson(messages.get(5).path("content").asText()).hasNonNull("error")).isTrue();
+    }
+
+    @Test
+    void shouldNotInjectWeekendIntoStockpileQuestionWithoutTimeHorizon() throws Exception {
+        String question = "猫粮106元2.5kg，价格合适吗？目前需要囤货吗？";
+        String previousAnswer = "库存足够用到本周末。";
+        mvc.perform(post("/api/assistant/chat/stream").contentType("application/json")
+                        .content(objectMapper.writeValueAsBytes(Map.of("message", question, "history", List.of(
+                                Map.of("question", "猫粮还有多少？", "answer", previousAnswer))))))
+                .andExpect(status().isOk());
+
+        JsonNode messages = FIRST_MODEL_REQUEST.get().path("messages");
+        assertThat(messages.get(0).path("content").asText())
+                .contains("目前是否需要囤货", "勿把之前助手提及的日期当成用户的目标")
+                .doesNotContain("周末", "周日");
+        assertThat(messages.get(2).path("content").asText()).isEqualTo(previousAnswer);
+        assertThat(messages.get(3).path("content").asText()).isEqualTo(question);
     }
 
     /**
@@ -256,6 +278,150 @@ class AssistantToolIntegrationTest {
         assertThat(postJson("/api/inventory/lookup", Map.of("normalizedName", "洗衣液"))
                 .path("estimatedQuantity").decimalValue()).isEqualByComparingTo("2");
         confirm(option, session, 409);
+    }
+
+    @Test
+    void shouldCompareCheckoutScreenshotWithoutAnOrderDraftOrChangesToHistory() throws Exception {
+        jdbc.update("""
+                INSERT INTO normalization_rules(rule_code, normalized_name, standard_unit, unit_family,
+                                                priority, created_at, updated_at)
+                VALUES ('screenshot_quote_test', '挂抽测试纸巾', '抽', 'draw_count', 500, datetime('now'), datetime('now'))
+                """);
+        jdbc.update("""
+                INSERT INTO normalization_rule_keywords(rule_id, keyword, match_type, created_at, updated_at)
+                SELECT id, '挂抽测试纸巾', 'include', datetime('now'), datetime('now')
+                FROM normalization_rules WHERE rule_code = 'screenshot_quote_test'
+                """);
+        postJson("/api/tools/record-purchase", Map.of("dryRun", false, "records", List.of(
+                Map.of("productName", "历史挂抽测试纸巾 A", "price", 22.5, "quantity", 3000, "unit", "抽"),
+                Map.of("productName", "历史挂抽测试纸巾 B", "price", 24, "quantity", 3000, "unit", "抽"),
+                Map.of("productName", "历史挂抽测试纸巾 C", "price", 27, "quantity", 3000, "unit", "抽"))));
+        int purchases = jdbc.queryForObject("SELECT COUNT(*) FROM purchase_records", Integer.class);
+        int inventory = jdbc.queryForObject("SELECT COUNT(*) FROM inventory_items", Integer.class);
+        int inventoryLinks = jdbc.queryForObject("SELECT COUNT(*) FROM inventory_purchase_links", Integer.class);
+
+        List<JsonNode> events = chatEvents(uploadScreenshot(""));
+
+        assertThat(events).hasSize(2);
+        assertThat(events.get(0).path("delta").asText()).contains("截图比价", "归一化商品：挂抽测试纸巾", "12提×250抽",
+                "32.16 元** ÷ 3000 抽", "0.01072 元/抽", "20.70 元** ÷ 3000 抽", "0.0069 元/抽",
+                "价格判断：偏贵", "如果商品页报价可用，价格判断为 **好价**", "0.0075 元/抽", "0.008 元/抽", "3 条参考记录");
+        assertThat(events.get(1)).isEqualTo(readJson("{\"done\":true}"));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM purchase_records", Integer.class)).isEqualTo(purchases);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM inventory_items", Integer.class)).isEqualTo(inventory);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM inventory_purchase_links", Integer.class)).isEqualTo(inventoryLinks);
+        verifyNoInteractions(fallbackRecognition);
+    }
+
+    @Test
+    void shouldAskForTheApplicablePriceWhenScreenshotPricesAreAmbiguous() throws Exception {
+        List<JsonNode> events = chatEvents(uploadScreenshot("模糊报价图"));
+
+        assertThat(events).hasSize(2);
+        assertThat(events.get(0).path("delta").asText()).contains("要比较的当前总价").doesNotContain("价格判断");
+        assertThat(events.get(1)).isEqualTo(readJson("{\"done\":true}"));
+    }
+
+    @Test
+    void shouldUseProductPageOfferAndNormalizeHangingTissuesByTitle() throws Exception {
+        List<JsonNode> events = chatEvents(uploadScreenshot("帮我比价，模拟商品页"));
+
+        assertThat(events).hasSize(2);
+        assertThat(events.get(0).path("delta").asText()).contains("归一化商品：纸巾", "商品页报价", "20.70 元", "0.0069 元/抽")
+                .doesNotContain("结算区显示价");
+        assertThat(events.get(1)).isEqualTo(readJson("{\"done\":true}"));
+    }
+
+    @Test
+    void shouldKeepExplicitScreenshotPriceRequestReadOnlyWhenVisionIsUnavailable() throws Exception {
+        List<JsonNode> events = chatEvents(uploadScreenshot("模拟模型拒绝图片，请帮我比价"));
+
+        assertThat(events).hasSize(2);
+        assertThat(events.get(0).path("delta").asText()).contains("未能从截图提取比价信息");
+        assertThat(events.get(1)).isEqualTo(readJson("{\"done\":true}"));
+        verifyNoInteractions(fallbackRecognition);
+    }
+
+    @Test
+    void shouldReplaceScreenshotConfirmationAfterCorrectingProductAndShopInChat() throws Exception {
+        MvcResult upload = uploadScreenshot("更正已识别订单测试");
+        MockHttpSession session = (MockHttpSession) upload.getRequest().getSession(false);
+        List<JsonNode> initial = chatEvents(upload);
+        JsonNode original = initial.get(1).path("confirmations").get(0);
+        String originalDraft = initial.get(2).path("orderDraftId").asText();
+        assertThat(originalDraft).isNotBlank();
+
+        List<JsonNode> renamed = correctOrderInChat(session, originalDraft, "它叫扑岛矿野测试专用");
+        JsonNode renameOption = renamed.get(1).path("confirmations").get(0);
+        assertThat(previewField(renameOption, "商品")).isEqualTo("扑岛矿野测试专用");
+        assertThat(previewField(renameOption, "归一化")).isEqualTo("猫粮");
+        confirm(original, session, 409);
+
+        String name = "更正后的截图猫粮商品";
+        String shop = "更正后的测试旗舰店";
+        List<JsonNode> updated = correctOrderInChat(session, renamed.get(2).path("orderDraftId").asText(),
+                "商品是：" + name + "\n店铺名是：" + shop);
+        assertThat(updated.get(0).path("delta").asText()).contains("尚未保存");
+        JsonNode option = updated.get(1).path("confirmations").get(0);
+        assertThat(option.path("label").asText()).isEqualTo("确认保存并同步库存");
+        assertThat(previewField(option, "商品")).isEqualTo(name);
+        assertThat(previewField(option, "店铺")).isEqualTo(shop);
+        assertThat(previewField(option, "数量")).isEqualTo("2 kg");
+        confirm(renameOption, session, 409);
+        assertThat(postJson("/api/tools/purchase-records/search", Map.of("keyword", name))
+                .path("matchedCount").asInt()).isZero();
+
+        JsonNode saved = confirm(option, session, 200);
+        assertThat(saved.path("savedCount").asInt()).isOne();
+        assertThat(saved.path("inventorySyncedCount").asInt()).isOne();
+        JsonNode records = postJson("/api/tools/purchase-records/search", Map.of("keyword", name)).path("records");
+        assertThat(records.size()).isOne();
+        assertThat(records.get(0).path("shopName").asText()).isEqualTo(shop);
+        submitDetails(updated.get(2).path("orderDraftId").asText(), "店铺：过期更改", session, 409);
+    }
+
+    private List<JsonNode> correctOrderInChat(MockHttpSession session, String draftId, String message) throws Exception {
+        return chatEvents(mvc.perform(post("/api/assistant/chat/stream").session(session).contentType("application/json")
+                        .content(objectMapper.writeValueAsBytes(Map.of("orderDraftId", draftId, "message", message))))
+                .andExpect(status().isOk()).andReturn());
+    }
+
+    @Test
+    void shouldOfferSaveWithoutInventoryAfterScreenshotSyncRollsBack() throws Exception {
+        LocalDate today = LocalDate.now(ZoneId.of("Asia/Shanghai"));
+        LocalDate purchaseDate = today.minusDays(2);
+        JsonNode products = objectMapper.readTree(mvc.perform(get("/api/inventory/products"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray());
+        long productId = StreamSupport.stream(products.spliterator(), false)
+                .filter(product -> "猫粮".equals(product.path("normalized_name").asText()))
+                .findFirst().orElseThrow().path("id").asLong();
+        JsonNode inventory = postJson("/api/inventory", Map.of(
+                "requestKey", "anchor-test-receipt", "normalizedProductId", productId, "quantity", 8.7, "unit", "kg"));
+        postJson("/api/inventory/" + inventory.path("id").asLong() + "/set",
+                Map.of("requestKey", "anchor-test-set", "quantity", 8.7, "unit", "kg"));
+
+        MvcResult response = uploadScreenshot("库存基准前购买");
+        JsonNode option = chatEvents(response).get(1).path("confirmations").get(0);
+        assertThat(option.path("label").asText()).isEqualTo("确认保存并同步库存");
+        MockHttpSession session = (MockHttpSession) response.getRequest().getSession(false);
+        JsonNode failed = confirm(option, session, 400);
+        assertThat(failed.path("error").asText()).contains("「猫粮」同步库存失败",
+                "入库日期 " + purchaseDate + " 早于库存基准日 " + today, "确认保存且不同步库存", "购买记录和库存均未更新");
+        JsonNode fallback = failed.path("saveWithoutInventory");
+        assertThat(fallback.path("id").asText()).isNotBlank().isNotEqualTo(option.path("id").asText());
+        assertThat(fallback.path("label").asText()).isEqualTo("确认保存且不同步库存");
+        confirm(option, session, 409);
+        confirm(fallback, new MockHttpSession(), 409);
+        assertThat(postJson("/api/tools/purchase-records/search", Map.of("keyword", "截图库存基准测试猫粮"))
+                .path("matchedCount").asInt()).isZero();
+        JsonNode saved = confirm(fallback, session, 200);
+        assertThat(saved.path("savedCount").asInt()).isOne();
+        assertThat(saved.path("inventorySyncedCount").asInt()).isZero();
+        confirm(fallback, session, 409);
+        assertThat(postJson("/api/tools/purchase-records/search", Map.of("keyword", "截图库存基准测试猫粮"))
+                .path("matchedCount").asInt()).isOne();
+        assertThat(postJson("/api/inventory/lookup", Map.of("normalizedName", "猫粮"))
+                .path("estimatedQuantity").decimalValue()).isEqualByComparingTo("8.7");
     }
 
     /** 模型拒绝图片时由原订单截图流程准备预览，使用单件含量乘购买件数。 */
@@ -378,10 +544,15 @@ class AssistantToolIntegrationTest {
     @Test
     void shouldSaveMixedScreenshotAndSyncOnlyTrackedProduct() throws Exception {
         MvcResult draftResponse = uploadScreenshot("混合归一化订单");
-        JsonNode option = supplement(draftResponse, "调味酱").get(1).path("confirmations").get(0);
-        assertThat(option.path("purchasePreviews").size()).isEqualTo(2);
-        assertThat(option.path("label").asText()).isEqualTo("确认保存并同步库存");
         MockHttpSession session = (MockHttpSession) draftResponse.getRequest().getSession(false);
+        List<JsonNode> ready = supplement(draftResponse, "调味酱");
+        String draftId = ready.get(2).path("orderDraftId").asText();
+        List<JsonNode> revised = chatEvents(submitDetails(draftId, "第 2 件：\n店铺：第二件测试店铺", session, 200));
+        JsonNode option = revised.get(1).path("confirmations").get(0);
+        assertThat(option.path("purchasePreviews").size()).isEqualTo(2);
+        assertThat(option.path("purchasePreviews").get(0).findValuesAsText("value")).doesNotContain("第二件测试店铺");
+        assertThat(option.path("purchasePreviews").get(1).findValuesAsText("value")).contains("第二件测试店铺");
+        assertThat(option.path("label").asText()).isEqualTo("确认保存并同步库存");
         JsonNode saved = confirm(option, session, 200);
         assertThat(saved.path("savedCount").asInt()).isEqualTo(2);
         assertThat(saved.path("inventorySyncedCount").asInt()).isOne();
@@ -508,7 +679,20 @@ class AssistantToolIntegrationTest {
      * @throws IOException 构造模拟 JSON 失败时抛出
      */
     private static String screenshotModelResponse(String note) throws IOException {
-        String date = "缺少日期".equals(note) ? "" : LocalDate.now(ZoneId.of("Asia/Shanghai")).toString();
+        if ("帮我比价，模拟商品页".equals(note)) {
+            String content = MODEL_JSON.writeValueAsString(Map.of("quote", Map.of("productName", "植护这狗联名挂抽",
+                    "sku", "12提×250抽", "quantity", 3000, "unit", "抽", "offerPrice", 20.7)));
+            return MODEL_JSON.writeValueAsString(Map.of("choices", List.of(Map.of("message", Map.of("content", content)))));
+        }
+        if (note.startsWith("请判断图片是商品报价") || "模糊报价图".equals(note)) {
+            String content = MODEL_JSON.writeValueAsString(Map.of("notPaidOrder", true, "records", List.of(),
+                    "quote", Map.of("productName", "植护联名款", "sku", "12提×250抽 挂抽测试纸巾",
+                            "quantity", 3000, "unit", "抽", "checkoutPrice", 32.16, "offerPrice", 20.7,
+                            "priceAmbiguous", "模糊报价图".equals(note))));
+            return MODEL_JSON.writeValueAsString(Map.of("choices", List.of(Map.of("message", Map.of("content", content)))));
+        }
+        LocalDate today = LocalDate.now(ZoneId.of("Asia/Shanghai"));
+        String date = "缺少日期".equals(note) ? "" : today.toString();
         boolean unknownProduct = note.startsWith("未匹配商品");
         Map<String, ?> record = "组合纸巾".equals(note)
                 ? Map.of("productName", "截图测试抽纸", "price", 34.4, "quantity", 1320, "unit", "抽",
@@ -518,6 +702,14 @@ class AssistantToolIntegrationTest {
         if ("自定义料酒".equals(note) || "混合归一化订单".equals(note)) {
             record = Map.of("productName", "截图识别测试调味品", "price", 6.84, "quantity", 1.28, "unit", "L",
                     "purchaseDate", date, "platform", "pdd");
+        }
+        if ("库存基准前购买".equals(note)) {
+            record = Map.of("productName", "截图库存基准测试猫粮", "price", 100, "quantity", 2, "unit", "kg",
+                    "purchaseDate", today.minusDays(2).toString(), "platform", "tmall");
+        }
+        if ("更正已识别订单测试".equals(note)) {
+            record = Map.of("productName", "更正前的截图猫粮商品", "price", 98, "quantity", 2, "unit", "kg",
+                    "purchaseDate", date, "platform", "tmall", "shopName", "更正前的测试店铺");
         }
         List<Map<String, ?>> records = "混合归一化订单".equals(note)
                 ? List.of(record, Map.of("productName", "混合截图测试纸巾", "price", 9.9, "quantity", 200,

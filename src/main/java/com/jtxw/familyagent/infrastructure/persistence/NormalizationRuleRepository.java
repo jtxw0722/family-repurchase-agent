@@ -136,6 +136,7 @@ public class NormalizationRuleRepository {
                       AND COALESCE(NULLIF(UPPER(TRIM(p.currency)), ''), 'CNY') = 'CNY'
                 )
                 SELECT r.normalized_name, r.category, r.standard_unit,
+                       COALESCE(MAX(p.sample_count), 0) AS sample_count,
                        MIN(p.unit_price) AS minimum_price,
                        MAX(CASE WHEN p.price_rank = (p.sample_count + 1) / 2 THEN p.unit_price END) AS lower_middle,
                        MAX(CASE WHEN p.price_rank = (p.sample_count + 2) / 2 THEN p.unit_price END) AS upper_middle,
@@ -151,7 +152,7 @@ public class NormalizationRuleRepository {
                     : lower.add(rs.getBigDecimal("upper_middle")).divide(MEDIAN_DIVISOR);
             return new PriceOverviewItem(rs.getString("normalized_name"), rs.getString("category"),
                     rs.getString("standard_unit"), rs.getBigDecimal("minimum_price"), median,
-                    rs.getBigDecimal("latest_price"), rs.getString("latest_date"));
+                    rs.getBigDecimal("latest_price"), rs.getString("latest_date"), rs.getInt("sample_count"));
         });
     }
 

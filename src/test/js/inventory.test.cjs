@@ -1,5 +1,6 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
+const {webcrypto} = require('node:crypto');
 const vm = require('node:vm');
 const {loadHtml,loadInventoryScript} = require('./helpers/frontend-source.cjs');
 const html = loadHtml();
@@ -9,14 +10,16 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 const inventoryWrites = app => app.calls.filter(call => call.body && !call.url.endsWith('/initialization/estimate'));
 function setup(handler, options = {}) {
     const ids = [...html.matchAll(/id="(inventory-[^"]+)"/g)].map(match => match[1]);
-    const nodes = Object.fromEntries(ids.map(id => [id,{value:'',innerHTML:'',textContent:'',hidden:false,checked:false,disabled:false,
-        attributes:{},setAttribute(name,value){this.attributes[name]=value;},addEventListener(name,fn){this[name]=fn;}}]));
+    const nodes = Object.fromEntries(ids.map(id => [id,{value:'',innerHTML:'',textContent:'',hidden:false,open:false,checked:false,disabled:false,
+        attributes:{},setAttribute(name,value){this.attributes[name]=value;},addEventListener(name,fn){this[name]=fn;},
+        focus(options){this.focusOptions=options;},scrollIntoView(options){this.scrollOptions=options;}}]));
     nodes['inventory-detail'].hidden = true;
     const tab = {addEventListener(name,fn){this[name]=fn;}};
     let key = 0;
     const calls = [];
     const row = {id:1, normalized_product_id:2,normalized_name:'猫粮',estimated_quantity:10000,base_unit:'g',effective_source:'AUTO',auto_sample_count:0,purchase_record_count:0,sample_label:'数据不足',reminder_lead_days:3,status:'暂无有效消耗速度'};
-    const context = {Date:options.Date || Date, document:{getElementById(id){assert.ok(nodes[id], 'binding exists: '+id);return nodes[id];},querySelector(){return tab;}},crypto:{randomUUID:()=> 'test-key-'+(++key)},fetch:async(url,options)=>{
+    const context = {Date:options.Date || Date, window:{matchMedia:()=>({matches:Boolean(options.reduceMotion)})},
+        document:{getElementById(id){assert.ok(nodes[id], 'binding exists: '+id);return nodes[id];},querySelector(){return tab;}},crypto:options.crypto || {randomUUID:()=> 'test-key-'+(++key)},fetch:async(url,options)=>{
         const body = options && options.body ? JSON.parse(options.body) : undefined; calls.push({url,body});
         const override = handler ? await handler(url,body) : undefined;
         if (override !== undefined) return {ok:true,json:async()=>override};
@@ -25,12 +28,34 @@ function setup(handler, options = {}) {
     vm.runInNewContext(source,context);
     return {nodes,tab,calls,row};
 }
+
+test('the detail panel sits below the list and scrolls into view only after the selected product loads',async()=>{
+    const panelOrder = [...html.matchAll(/id="(inventory-(?:list|detail|init-panel|manual-entry))"/g)].map(match=>match[1]);
+    assert.deepEqual(panelOrder,['inventory-list','inventory-detail','inventory-init-panel','inventory-manual-entry']);
+    for (const reduceMotion of [false,true]) {
+        let finishLoading;
+        const response = new Promise(resolve=>{ finishLoading=resolve; });
+        const app = setup(url=>url.endsWith('/2') ? response : undefined, {reduceMotion});
+        const detail = app.nodes['inventory-detail'];
+        const title = app.nodes['inventory-detail-title'];
+        app.nodes['inventory-list'].onclick({target:{closest:selector=>selector==='[data-inventory-id]' ? {dataset:{inventoryId:'2'}} : null}});
+        assert.equal(detail.hidden,true);
+        assert.equal(detail.scrollOptions,undefined);
+        finishLoading({...app.row,id:2,normalized_name:'猫砂'});
+        await flush();
+        assert.equal(detail.hidden,false);
+        assert.match(title.innerHTML,/^猫砂/);
+        assert.equal(title.focusOptions.preventScroll,true);
+        assert.equal(detail.scrollOptions.block,'start');
+        assert.equal(detail.scrollOptions.behavior,reduceMotion ? 'auto' : 'smooth');
+    }
+});
 test('depletion dates default to earliest first, toggle locally and keep missing dates last across refreshes',async()=>{
     const rows=[
-        {id:1,normalized_name:'晚',depletion_date:'2027-03-01'},
+        {id:1,normalized_name:'晚',depletion_date:'2026-11-15'},
         {id:2,normalized_name:'未知',depletion_date:null},
-        {id:3,normalized_name:'早',depletion_date:'2026-12-01'},
-        {id:4,normalized_name:'同日',depletion_date:'2026-12-01'},
+        {id:3,normalized_name:'早',depletion_date:'2026-10-13'},
+        {id:4,normalized_name:'同日',depletion_date:'2026-10-13'},
         {id:5,normalized_name:'待估算',depletion_date:'2026-01-01',estimate_pending:true},
         {id:6,normalized_name:'无效',depletion_date:'invalid'}
     ];
@@ -75,7 +100,7 @@ test('exhausted stock shows a red replenishment tag in the product cell without 
     app.tab.click(); await flush();
     const rendered=app.nodes['inventory-list'].innerHTML;
     const headings=[...rendered.matchAll(/<th(?: [^>]*)?>(.*?)<\/th>/g)].map(match=>match[1].replace(/<[^>]*>/g,'').replace(/[ ↑↓]/g,''));
-    assert.deepEqual(headings,['商品','预计当前库存','采用方式','剩余完整天数','耗尽日期','提醒日期','样本','操作']);
+    assert.deepEqual(headings,['商品','预计当前库存','采用方式','剩余完整天数','预计耗尽日期','补货提醒日期','样本','操作']);
     const productCells=rendered.match(/<tr><td>[\s\S]*?<\/td>/g);
     assert.equal(productCells.length,3);
     for(const cell of productCells) {
@@ -151,9 +176,66 @@ test('per-product settings submit original quantity and days rather than a user-
     app.nodes['inventory-settings-form'].onsubmit({preventDefault(){}}); await flush();
     assert.equal(app.nodes['inventory-message'].textContent,'');
     assert.equal(app.nodes['inventory-message'].hidden,true);
+    assert.equal(app.nodes['inventory-settings-feedback'].textContent,'周期设置已保存。');
     const settings=app.calls.find(call=>call.url.endsWith('/1/settings'));
     assert.equal(settings.body.referenceQuantity,'4.5'); assert.equal(settings.body.referenceDays,'14'); assert.equal(settings.body.source,'MANUAL');
     assert.equal(settings.body.leadDays,3); assert.equal(settings.body.dailyRate,undefined);
+});
+
+test('HTTP without randomUUID saves the settings with a retryable key and feedback beside the button',async()=>{
+    const row={id:1,normalized_name:'猫粮',base_unit:'g',display_unit:'kg',effective_source:'AUTO',reminder_lead_days:3};
+    let attempts=0;
+    const app=setup((url,body)=>{
+        if(url.endsWith('/1/settings')) {
+            if(++attempts===1) throw new Error('网络中断');
+            return {...row,effective_source:body.source,manual_reference_quantity:body.referenceQuantity,
+                manual_reference_unit:body.referenceUnit,manual_reference_days:body.referenceDays,display_effective_daily_rate:2/17};
+        }
+        if(url.endsWith('/1')) return row;
+        if(url.endsWith('/2')) return {...row,id:2,normalized_name:'猫砂'};
+    },{crypto:{getRandomValues:webcrypto.getRandomValues.bind(webcrypto)}});
+    const openDetail=id=>app.nodes['inventory-list'].onclick({target:{closest:()=>({dataset:{inventoryId:id}})}});
+    openDetail('1'); await flush();
+    for(const [id,value] of Object.entries({'source':'MANUAL','reference-quantity':'2','reference-unit':'kg','reference-days':'17','lead':'3'})) app.nodes['inventory-'+id].value=value;
+    const submit=()=>app.nodes['inventory-settings-form'].onsubmit({preventDefault(){}});
+    const feedback=app.nodes['inventory-settings-feedback'];
+    submit();
+    assert.equal(app.nodes['inventory-settings-save'].disabled,true);
+    await flush();
+    assert.equal(feedback.textContent,'保存周期设置失败：网络中断');
+    assert.equal(feedback.attributes['data-state'],'error');
+    assert.equal(app.nodes['inventory-message'].textContent,'');
+    assert.equal(app.nodes['inventory-reference-days'].value,'17');
+    assert.equal(app.nodes['inventory-settings-save'].disabled,false);
+
+    submit(); await flush();
+    const writes=inventoryWrites(app);
+    assert.equal(writes.length,2);
+    assert.match(writes[0].body.requestKey,/^[0-9a-f]{32}$/);
+    assert.equal(writes[1].body.requestKey,writes[0].body.requestKey);
+    assert.equal(writes[1].body.referenceQuantity,'2');
+    assert.equal(writes[1].body.referenceDays,'17');
+    assert.equal(feedback.textContent,'周期设置已保存。');
+    assert.equal(feedback.attributes['data-state'],'success');
+    assert.match(app.nodes['inventory-effective-rate'].innerHTML,/0\.12 kg\/天/);
+    assert.match(html,/id="inventory-settings-save"[^>]*>保存周期设置<\/button>\s*<p id="inventory-settings-feedback" role="status"/);
+
+    openDetail('2'); await flush();
+    assert.equal(feedback.hidden,true);
+});
+
+test('a list refresh failure after saving still shows the committed settings as saved',async()=>{
+    const row={id:1,normalized_name:'猫粮',base_unit:'kg',effective_source:'AUTO'};
+    const app=setup(url=>{
+        if(url==='/api/inventory') throw new Error('连接中断');
+        if(url.endsWith('/1/settings')) return {...row,effective_source:'MANUAL',display_effective_daily_rate:0.12};
+        return row;
+    });
+    app.nodes['inventory-list'].onclick({target:{closest:()=>({dataset:{inventoryId:'1'}})}}); await flush();
+    app.nodes['inventory-settings-form'].onsubmit({preventDefault(){}}); await flush();
+    assert.match(app.nodes['inventory-settings-feedback'].textContent,/周期设置已保存，库存列表暂未刷新/);
+    assert.match(app.nodes['inventory-effective-rate'].innerHTML,/当前采用（人工）/);
+    assert.equal(inventoryWrites(app).length,1);
 });
 
 test('manual receipt sends optional metadata and page has no historical purchase selector',async()=>{
@@ -208,7 +290,7 @@ test('consumption inputs follow each product mode and toggling preserves drafts 
 
 test('automatic saves omit hidden drafts while manual saves retain the original parameter precision',async()=>{
     const row={id:1,normalized_name:'猫粮',base_unit:'kg',effective_source:'AUTO',manual_reference_quantity:'4.5',manual_reference_unit:'kg',manual_reference_days:'14',reminder_lead_days:3};
-    const app=setup(url=>url.endsWith('/1')?row:undefined);
+    const app=setup(url=>/\/1(?:\/settings)?$/.test(url)?row:undefined);
     app.nodes['inventory-list'].onclick({target:{closest:()=>({dataset:{inventoryId:'1'}})}}); await flush();
     app.nodes['inventory-reference-quantity'].value='invalid hidden draft';
     app.nodes['inventory-reference-days'].value='';
@@ -254,6 +336,8 @@ test('detail rates round half up to two display decimals without displaying calc
     for(const [rate,expected] of [['3.846153846154','3.85'],['1.005','1.01'],['2.675','2.68'],['0.1','0.10']]) {
         row.auto_daily_rate=rate;
         app.nodes['inventory-list'].onclick({target:{closest:()=>({dataset:{inventoryId:'1'}})}}); await flush();
+        assert.match(app.nodes['inventory-auto'].innerHTML,/系统自动估算（当前采用）/);
+        assert.equal(app.nodes['inventory-effective-rate'].hidden,true);
         assert.ok(app.nodes['inventory-auto'].innerHTML.includes('>'+expected+' g/天</strong>'));
         assert.doesNotMatch(app.nodes['inventory-auto'].innerHTML,/最近计算|2026-11-17|18:04:05/);
         assert.equal(app.nodes['inventory-quantity'].value,'123.46');
@@ -262,7 +346,7 @@ test('detail rates round half up to two display decimals without displaying calc
     }
     row.auto_daily_rate=null;
     app.nodes['inventory-list'].onclick({target:{closest:()=>({dataset:{inventoryId:'1'}})}}); await flush();
-    assert.match(app.nodes['inventory-auto'].innerHTML,/暂无 g\/天/);
+    assert.match(app.nodes['inventory-auto'].innerHTML,/>暂无<\/strong>/);
     assert.equal(row.calculated_at,'2026-11-17T18:04:05.019031700Z');
 });
 
@@ -399,8 +483,13 @@ function toggleInitialization(app,id,checked) {
     app.nodes['inventory-init-rows'].onchange({target:checkbox});
     return checkbox;
 }
+function toggleInitializationPanel(app, open) {
+    const panel = app.nodes['inventory-init-panel'];
+    panel.open = open;
+    panel.ontoggle();
+}
 async function initialize(app) {
-    app.nodes['inventory-initialize'].onclick();
+    toggleInitializationPanel(app, true);
     await flush();
 }
 
@@ -421,17 +510,43 @@ test('initialization defaults to one Shanghai calendar year including leap-day c
     assert.equal(leap.nodes['inventory-init-end'].value,'2024-02-29');
 });
 
-test('initialization button queries only; no record is selected or written by default',async()=>{
+test('inventory list precedes the two collapsible modules and synchronization has a single entry point',()=>{
+    assert.doesNotMatch(html,/id="inventory-initialize"/);
+    assert.match(html,/id="inventory-list"[\s\S]*?<details id="inventory-init-panel"[^>]*>\s*<summary><h3>购买记录同步库存<\/h3><\/summary>[\s\S]*?<details id="inventory-manual-entry"/);
+    assert.doesNotMatch(html,/<details id="inventory-init-panel"[^>]*\b(?:hidden|open)\b/);
+    assert.match(html,/<form id="inventory-init-query-form"[^>]*>[\s\S]*?id="inventory-init-end"[\s\S]*?id="inventory-init-category"[\s\S]*?id="inventory-init-name"[\s\S]*?查询同步记录<\/button>\s*<\/form>/);
+    assert.doesNotMatch(html,/id="inventory-init-filter-form"|>筛选记录<\/button>/);
+});
+
+test('opening synchronization queries only; no record is selected or written by default',async()=>{
     const app=setup(url=>url.includes('/initialization/preview')?initializationPreview():undefined,initializationOptions);
+    assert.equal(app.calls.length,0);
     await initialize(app);
-    assert.equal(app.nodes['inventory-init-panel'].hidden,false);
-    assert.equal(app.nodes['inventory-initialize'].attributes['aria-expanded'],'true');
     assert.ok(app.calls[0].url.endsWith('startDate=2025-11-18&endDate=2026-11-18'));
     assert.equal(inventoryWrites(app).length,0);
+    assert.equal(app.nodes['inventory-message'].hidden,true);
     assert.match(app.nodes['inventory-init-summary'].textContent,/已勾选 0/);
     assert.equal(app.nodes['inventory-init-confirm'].disabled,true);
     assert.doesNotMatch(app.nodes['inventory-init-rows'].innerHTML,/ checked/);
     assert.match(app.nodes['inventory-init-rows'].innerHTML,/disabled/);
+});
+
+test('opening while inventory loads queries once and preserves selection after reopening',async()=>{
+    let resolveInventory;
+    const app=setup(url=>{
+        if(url==='/api/inventory') return new Promise(resolve=>{resolveInventory=resolve;});
+        if(url.includes('/initialization/preview')) return initializationPreview();
+    },initializationOptions);
+    app.tab.click();
+    await initialize(app);
+    assert.equal(app.calls.filter(call=>call.url.includes('/initialization/preview')).length,0);
+    resolveInventory([]);
+    await flush();
+    toggleInitialization(app,1,true);
+    toggleInitializationPanel(app,false);
+    await initialize(app);
+    assert.equal(app.calls.filter(call=>call.url.includes('/initialization/preview')).length,1);
+    assert.match(app.nodes['inventory-init-confirm'].textContent,/（1）/);
 });
 
 test('only checked IDs are sent; category and normalized-name filters preserve visible selection counts',async()=>{
@@ -442,8 +557,7 @@ test('only checked IDs are sent; category and normalized-name filters preserve v
     await initialize(app);
     toggleInitialization(app,1,true);
     app.nodes['inventory-init-category'].value='日用品'; app.nodes['inventory-init-category'].onchange();
-    app.nodes['inventory-init-name'].value='洗衣液';
-    app.nodes['inventory-init-filter-form'].onsubmit(event);
+    app.nodes['inventory-init-name'].value='洗衣液'; app.nodes['inventory-init-name'].onchange();
     assert.match(app.nodes['inventory-init-rows'].innerHTML,/洗衣液/);
     assert.doesNotMatch(app.nodes['inventory-init-rows'].innerHTML,/猫粮|猫砂/);
     assert.match(app.nodes['inventory-init-summary'].textContent,/筛选外 1/);
@@ -468,19 +582,21 @@ test('normalized-name options deduplicate and follow category changes with exact
     toggleInitialization(app,1,true);
     app.nodes['inventory-init-category'].value='宠物用品'; app.nodes['inventory-init-category'].onchange();
     assert.doesNotMatch(app.nodes['inventory-init-name'].innerHTML,/洗衣液/);
-    app.nodes['inventory-init-name'].value='猫粮';
-    app.nodes['inventory-init-filter-form'].onsubmit(event);
+    assert.match(app.nodes['inventory-init-rows'].innerHTML,/猫粮冻干|猫砂/);
+    assert.doesNotMatch(app.nodes['inventory-init-rows'].innerHTML,/洗衣液/);
+    app.nodes['inventory-init-name'].value='猫粮'; app.nodes['inventory-init-name'].onchange();
     assert.match(app.nodes['inventory-init-rows'].innerHTML,/猫粮/);
     assert.doesNotMatch(app.nodes['inventory-init-rows'].innerHTML,/猫粮冻干|猫砂|洗衣液/);
     app.nodes['inventory-init-category'].value='日用品'; app.nodes['inventory-init-category'].onchange();
     assert.equal(app.nodes['inventory-init-name'].value,'');
     assert.doesNotMatch(app.nodes['inventory-init-name'].innerHTML,/猫粮|猫砂/);
-    app.nodes['inventory-init-filter-form'].onsubmit(event);
     assert.match(app.nodes['inventory-init-summary'].textContent,/已勾选 1 条（筛选外 1 条）/);
+    assert.match(app.nodes['inventory-init-rows'].innerHTML,/洗衣液/);
     app.nodes['inventory-init-name'].value='洗衣液';
     app.nodes['inventory-init-category'].value=''; app.nodes['inventory-init-category'].onchange();
     assert.equal(app.nodes['inventory-init-name'].value,'洗衣液');
     assert.match(app.nodes['inventory-init-name'].innerHTML,/猫粮冻干/);
+    assert.equal(app.calls.filter(call=>call.url.includes('/initialization/preview')).length,1);
     assert.equal(inventoryWrites(app).length,0);
 });
 
@@ -497,8 +613,10 @@ test('name options escape labels and are rebuilt or cleared for refreshed date r
     await initialize(app);
     assert.match(app.nodes['inventory-init-name'].innerHTML,/value="洗衣液 &quot;&lt;b&gt;"/);
     assert.doesNotMatch(app.nodes['inventory-init-name'].innerHTML,/<b>/);
-    app.nodes['inventory-init-name'].value=selectedName;
+    app.nodes['inventory-init-category'].value='日用品'; app.nodes['inventory-init-category'].onchange();
+    app.nodes['inventory-init-name'].value=selectedName; app.nodes['inventory-init-name'].onchange();
     app.nodes['inventory-init-query-form'].onsubmit(event); await flush();
+    assert.equal(app.nodes['inventory-init-category'].value,'日用品');
     assert.equal(app.nodes['inventory-init-name'].value,selectedName);
     empty=true;
     app.nodes['inventory-init-end'].value='2026-11-17'; app.nodes['inventory-init-end'].oninput();
@@ -557,7 +675,7 @@ test('resetting another product replaces the old category and name filter within
     },initializationOptions);
     await initialize(app);
     app.nodes['inventory-init-category'].value='日用品'; app.nodes['inventory-init-category'].onchange();
-    app.nodes['inventory-init-name'].value='洗衣液'; app.nodes['inventory-init-filter-form'].onsubmit(event);
+    app.nodes['inventory-init-name'].value='洗衣液'; app.nodes['inventory-init-name'].onchange();
     assert.doesNotMatch(app.nodes['inventory-init-rows'].innerHTML,/猫粮/);
     app.nodes['inventory-list'].onclick({target:{closest:()=>({dataset:{inventoryId:'1'}})}}); await flush();
     app.nodes['inventory-reset'].onclick(); await flush();
@@ -577,7 +695,6 @@ test('opening synchronization after a reset keeps the reset product even when it
         if(url.includes('/initialization/preview')) return initializationPreview();
         if(url.endsWith('/1/reset')||url.endsWith('/1')) return row;
     },initializationOptions);
-    app.nodes['inventory-init-panel'].hidden=true;
     app.nodes['inventory-list'].onclick({target:{closest:()=>({dataset:{inventoryId:'1'}})}}); await flush();
     app.nodes['inventory-reset'].onclick(); await flush();
     assert.equal(app.calls.filter(call=>call.url.includes('/initialization/preview')).length,0);
@@ -674,7 +791,7 @@ test('changing dates invalidates old preview and requires a new query before con
 test('a stale in-flight preview cannot replace a changed date range',async()=>{
     let resolvePreview;
     const app=setup(url=>url.includes('/initialization/preview')?new Promise(resolve=>{resolvePreview=resolve;}):undefined,initializationOptions);
-    app.nodes['inventory-initialize'].onclick();
+    toggleInitializationPanel(app,true);
     app.nodes['inventory-init-end'].value='2026-11-17'; app.nodes['inventory-init-end'].oninput();
     resolvePreview(initializationPreview()); await flush();
     assert.equal(app.nodes['inventory-init-rows'].innerHTML,'');
@@ -765,8 +882,8 @@ test('manual package specification is required only for packaging-to-physical co
 });
 
 test('stock, details and edits use the paired standard quantity and rate instead of relabeling raw grams',async()=>{
-    const row={id:1,normalized_product_id:2,normalized_name:'猫粮',base_unit:'g',estimated_quantity:1500,auto_daily_rate:'100',manual_daily_rate:'120',
-        display_unit:'kg',display_estimated_quantity:'1.5',display_auto_daily_rate:'0.1',display_manual_daily_rate:'0.12',unit_compatible:true,effective_source:'MANUAL'};
+    const row={id:1,normalized_product_id:2,normalized_name:'猫粮',base_unit:'g',estimated_quantity:1500,auto_daily_rate:'100',effective_daily_rate:'120',
+        display_unit:'kg',display_estimated_quantity:'1.5',display_auto_daily_rate:'0.1',display_effective_daily_rate:'0.12',unit_compatible:true,effective_source:'MANUAL'};
     const app=setup((url,body)=>{
         if(url.endsWith('/products')) return [{id:2,normalized_name:'猫粮',standard_unit:'kg',unit_family:'weight'}];
         if(url==='/api/inventory'&&!body) return [row];
@@ -778,10 +895,18 @@ test('stock, details and edits use the paired standard quantity and rate instead
     app.nodes['inventory-list'].onclick({target:{closest:()=>({dataset:{inventoryId:'1'}})}}); await flush();
     assert.equal(app.nodes['inventory-quantity'].value,'1.50');
     assert.equal(app.nodes['inventory-unit'].value,'kg');
-    assert.match(app.nodes['inventory-auto'].innerHTML,/0\.10 kg\/天/);
+    assert.match(app.nodes['inventory-auto'].innerHTML,/系统自动估算（参考） .*0\.10 kg\/天/);
+    assert.equal(app.nodes['inventory-effective-rate'].hidden,false);
+    assert.match(app.nodes['inventory-effective-rate'].innerHTML,/当前采用（人工） .*0\.12 kg\/天/);
     app.nodes['inventory-quantity'].value='2'; app.nodes['inventory-quantity-form'].onsubmit(event); await flush();
     const changed=app.calls.find(call=>call.url.endsWith('/1/set'));
     assert.equal(changed.body.quantity,'2'); assert.equal(changed.body.unit,'kg');
+
+    row.effective_source='AUTO';
+    app.nodes['inventory-list'].onclick({target:{closest:()=>({dataset:{inventoryId:'1'}})}}); await flush();
+    assert.equal(app.nodes['inventory-effective-rate'].hidden,true);
+    assert.equal(app.nodes['inventory-effective-rate'].innerHTML,'');
+    assert.match(app.nodes['inventory-auto'].innerHTML,/系统自动估算（当前采用） .*0\.10 kg\/天/);
 });
 
 test('configured count units appear in inputs and become the selected product default',async()=>{
@@ -813,12 +938,14 @@ test('synchronization preview displays the standard-unit quantity supplied by th
 });
 
 test('an incompatible legacy unit shows the warning without exposing an unconverted daily rate',async()=>{
-    const row={id:1,normalized_name:'猫粮',base_unit:'袋',estimated_quantity:2,auto_daily_rate:'1',display_unit:'袋',
-        display_estimated_quantity:'2',display_auto_daily_rate:null,unit_compatible:false,unit_warning:'库存单位与商品规则不兼容'};
+    const row={id:1,normalized_name:'猫粮',base_unit:'袋',estimated_quantity:2,auto_daily_rate:'1',effective_daily_rate:'2',
+        effective_source:'MANUAL',display_unit:'袋',display_estimated_quantity:'2',display_auto_daily_rate:null,
+        display_effective_daily_rate:null,unit_compatible:false,unit_warning:'库存单位与商品规则不兼容'};
     const app=setup(url=>url.endsWith('/1')?row:undefined);
     app.nodes['inventory-list'].onclick({target:{closest:()=>({dataset:{inventoryId:'1'}})}}); await flush();
     assert.match(app.nodes['inventory-warning'].textContent,/不兼容/);
-    assert.match(app.nodes['inventory-auto'].innerHTML,/暂无 袋\/天/);
+    assert.match(app.nodes['inventory-auto'].innerHTML,/>暂无<\/strong>/);
+    assert.match(app.nodes['inventory-effective-rate'].innerHTML,/>暂无<\/strong>/);
 });
 
 test('selected purchases request a read-only per-product estimate including selections outside filters',async()=>{
@@ -835,7 +962,6 @@ test('selected purchases request a read-only per-product estimate including sele
     assert.doesNotMatch(app.nodes['inventory-init-rows'].innerHTML,/将增加库存/);
     toggleInitialization(app,2,true); await flush();
     app.nodes['inventory-init-category'].value='日用品'; app.nodes['inventory-init-category'].onchange();
-    app.nodes['inventory-init-filter-form'].onsubmit(event);
     app.nodes['inventory-init-select-visible'].onclick(); await flush();
     const estimates=app.calls.filter(call=>call.url.endsWith('/initialization/estimate'));
     assert.equal(estimates.length,2);
@@ -848,7 +974,7 @@ test('selected purchases request a read-only per-product estimate including sele
     assert.match(rendered,/猫砂 &lt;script&gt;/); assert.match(rendered,/样本不足 &lt;b&gt;/);
     assert.doesNotMatch(rendered,/<script>|<b>/);
     assert.match(app.nodes['inventory-init-summary'].textContent,/筛选外 1/);
-    app.nodes['inventory-init-filter-form'].onsubmit(event); await flush();
+    app.nodes['inventory-init-name'].value='洗衣液'; app.nodes['inventory-init-name'].onchange(); await flush();
     assert.equal(app.calls.filter(call=>call.url.endsWith('/initialization/estimate')).length,2);
 });
 

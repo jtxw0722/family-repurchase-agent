@@ -6,11 +6,11 @@ import { initOrderImport } from "./order-import.js";
 import { initActions } from "./actions.js";
 import { initNavigation } from "./navigation.js?v=20261119-dashboards";
 import { initHomeDashboard } from "./dashboard.js";
-import { initInventory } from "./inventory.js";
-import { initAssistant } from "./assistant.js?v=20261121-chat-loading";
+import { initInventory } from "./inventory.js?v=20261126-inventory-detail";
+import { initAssistant } from "./assistant.js?v=20261129-chat-alignment";
 
 export const modules = ["compare", "purchases", "record", "normalization", "order-import", "inventory", "assistant"];
-const VERSION = '20261121-chat-upload';
+const VERSION = '20261129-chat-alignment';
 
 export async function loadModule(name) {
     const response = await fetch(new URL('../modules/' + name + '.html?v=' + VERSION, import.meta.url));

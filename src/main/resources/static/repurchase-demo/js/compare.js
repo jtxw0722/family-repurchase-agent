@@ -70,19 +70,29 @@ export function renderCompare(data, submittedValues) {
     warningItems.forEach(function (warning) { reason = String(reason).split(warning).join('').trim(); });
     var sourceRecords = get(data, 'evidence.sourceRecords') || data.sourceRecords || data.records || [];
     var unit = firstValue(data, ['current.unitPriceUnit', 'baseline.unitPriceUnit', 'unitPriceUnit', 'baseline.unit']) || values.unit || '—';
-    var count = firstValue(data, ['baseline.sampleSize', 'baseline.sampleCount', 'sampleSize', 'sampleCount']);
+    var count = Number(firstValue(data, ['baseline.sampleSize', 'baseline.sampleCount', 'sampleSize', 'sampleCount']));
+    var referenceName = data.normalizedName ? '（' + htmlEscape(data.normalizedName) + '）' : '';
     var html = '<div class="result-head"><div><h3>本次价格判断</h3><p>' + htmlEscape(values.productName || '—') + '</p></div><span class="decision-pill ' + decisionClass(code) + '">' + htmlEscape(formatDecision(code)) + '</span></div>';
     html += '<div class="compare-core">';
     if (data.mode !== 'baseline_only') html += metric('当前单价', compactUnitPrice(firstValue(data, ['current.unitPrice', 'currentUnitPrice'])), '元/' + unit).replace('class="metric"', 'class="metric compare-current"');
     html += metric('历史最低', compactUnitPrice(firstValue(data, ['baseline.historicalMin', 'historicalMin', 'minUnitPrice'])), '元/' + unit);
     html += metric('历史中位', compactUnitPrice(firstValue(data, ['baseline.historicalMedian', 'historicalMedian', 'medianUnitPrice'])), '元/' + unit);
-    html += '</div><p class="compare-sample-count">' + (Number(count) > 0 ? '基于 ' + htmlEscape(formatQuantity(count)) + ' 条可比历史记录' : '暂无可比历史记录，请核对商品和单位') + '</p>';
+    html += '</div><p class="compare-sample-count">' + (count > 0
+        ? '同归一化商品参考价' + referenceName + ' · 基于 ' + htmlEscape(formatQuantity(count)) + ' 条同计量单位的有效购买记录。品牌、材质和 SKU 的可比性需另行核对。'
+        : '暂无符合归一化名称和计量单位的历史记录，请核对商品和单位。') + '</p>';
     if (warningItems.length) html += '<div class="compare-warning" role="note">' + warningItems.map(function (warning) { return '<p>注意：' + htmlEscape(warning) + '</p>'; }).join('') + '</div>';
     html += '<details class="compare-details"><summary>计算明细与判断依据</summary><dl class="compare-calculation">';
     var calculations = [['购买价格', formatAmount(isEmptyValue(data.current && data.current.price) ? values.price : data.current.price) + ' 元'], ['购买数量', formatQuantity(values.quantity) + ' 件'], ['单件规格', formatQuantity(values.skuQuantity) + ' ' + (values.unit || '')], ['计量总量', formatQuantity(firstValue(data, ['current.quantity']) || calculateCompareTotalQuantity(values)) + ' ' + (values.unit || '')], ['历史均价', compactUnitPrice(firstValue(data, ['baseline.historicalAverage', 'historicalAverage', 'averageUnitPrice'])) + ' 元/' + unit]];
+    var dateRange = data.baseline?.dateRange;
+    if (dateRange?.from && dateRange.to) {
+        calculations.push(['样本购买日期范围', dateRange.from === dateRange.to ? dateRange.from : dateRange.from + ' 至 ' + dateRange.to]);
+    }
     calculations.forEach(function (item) { html += '<div><dt>' + item[0] + '</dt><dd>' + htmlEscape(item[1]) + '</dd></div>'; });
     html += '</dl>';
-    if (reason) html += '<div class="reason-card"><h4>判断依据</h4>' + htmlEscape(reason) + '</div>';
+    if (count > 0 && count % 2 === 0 && sourceRecords.some(record => record.role === 'median_sample')) {
+        html += '<p class="helper">中位价取中间两条单价的平均值。参考表列出按单价升序排列时靠前的一条。</p>';
+    }
+    if (reason) html += '<div class="reason-card reason-card-muted"><h4>判断依据</h4>' + htmlEscape(reason) + '</div>';
     html += '</details>';
     if (sourceRecords.length) html += compareReferenceRecords(sourceRecords);
     html += '<div class="compare-result-actions"><button class="btn btn-secondary btn-small" type="button" id="compare-edit-conditions">修改条件</button></div>';

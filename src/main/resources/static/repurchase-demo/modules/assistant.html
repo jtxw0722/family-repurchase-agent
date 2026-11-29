@@ -4,16 +4,25 @@
             <div class="panel-title">
                 <div>
                     <h2 id="assistant-title">复购助手</h2>
-                    <p id="assistant-description">查购买记录、库存和历史价格，也可以录入购买、导入订单和生成月报。</p>
+                    <p id="assistant-description">上传商品截图比价，或查询购买记录、库存和历史价格。</p>
                 </div>
                 <button id="assistant-minimize" class="btn btn-secondary assistant-minimize" type="button"
                         aria-controls="assistant" aria-label="收起复购助手" hidden>收起</button>
             </div>
+            <div id="assistant-starters" class="assistant-starters" role="group" aria-labelledby="assistant-starter-label">
+                <span id="assistant-starter-label">试试这样问</span>
+                <button class="btn btn-secondary" type="button">这款商品现在值得买吗？</button>
+                <button class="btn btn-secondary" type="button">查询商品历史价格</button>
+                <button class="btn btn-secondary" type="button">查看库存与补货时间</button>
+            </div>
             <ol id="assistant-messages" class="assistant-messages" role="log" aria-label="聊天记录"></ol>
             <form id="assistant-form" class="assistant-form">
-                <label for="assistant-message">消息</label>
+                <div class="assistant-composer-heading">
+                    <label for="assistant-message">消息</label>
+                    <span id="assistant-keyboard-hint" class="assistant-keyboard-hint">Enter 发送 · Shift+Enter 换行</span>
+                </div>
                 <textarea id="assistant-message" maxlength="2000" rows="2"
-                          aria-describedby="assistant-privacy" placeholder="例如：猫砂 49.9 元 10 公斤，家里够用到周末吗？要不要趁现在买？"></textarea>
+                          aria-describedby="assistant-keyboard-hint assistant-privacy" placeholder="输入商品名称、价格或你想了解的问题，也可以上传商品或订单截图。"></textarea>
                 <div id="assistant-attachment" class="assistant-attachment" hidden>
                     <span id="assistant-image-name"></span>
                     <button id="assistant-remove-image" class="btn btn-secondary btn-small" type="button">移除截图</button>
@@ -21,11 +30,11 @@
                 <div class="assistant-controls">
                     <button id="assistant-attach" class="btn btn-secondary" type="button"
                             aria-describedby="assistant-drop-hint">上传图片</button>
-                    <span id="assistant-drop-hint" class="assistant-drop-hint">可拖入图片</span>
+                    <span id="assistant-drop-hint" class="assistant-drop-hint">可拖入商品或订单截图</span>
                     <input id="assistant-image" type="file" accept="image/png,image/jpeg,image/webp" hidden>
                     <button id="assistant-send" class="btn btn-primary" type="submit">发送</button>
                 </div>
-                <p id="assistant-privacy" class="assistant-privacy">对话、所选订单截图及回答所需的工具结果会发送到配置的模型。</p>
+                <p id="assistant-privacy" class="assistant-privacy">对话、所选截图和回答所需的数据会发送给配置的 AI 服务。上传前可遮住收货信息。</p>
                 <p id="assistant-status" class="assistant-status" role="status"></p>
             </form>
         </div>
@@ -34,13 +43,11 @@
                 <div class="dashboard-heading">
                     <h2 id="price-overview-title">历史价格</h2>
                     <button id="dashboard-refresh" class="btn btn-secondary btn-small" type="button">刷新看板</button>
-                </div>
-                <div class="dashboard-price-controls">
-                    <p>按标准单位显示单价</p>
                     <select id="dashboard-price-category" aria-label="筛选价格品类">
                         <option value="">全部品类</option>
                     </select>
                 </div>
+                <p class="dashboard-price-note">同归一化商品参考价，按标准单位显示单价</p>
                 <div id="dashboard-prices" class="dashboard-table-wrap" aria-busy="true">
                     <p class="dashboard-feedback" role="status">正在读取历史价格…</p>
                 </div>

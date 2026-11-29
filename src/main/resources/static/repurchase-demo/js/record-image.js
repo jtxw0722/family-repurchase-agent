@@ -250,13 +250,13 @@ export function renderParseOrderImageResult(data, selectedIndex) {
     html += metric('保存状态', saveStatus, '');
     html += '</div>';
     if (duplicateStatus === 'saved') {
-        html += '<div class="reason-card duplicate-notice" role="status"><h4>该订单记录已上传</h4>' +
+        html += '<div class="reason-card reason-card-warning duplicate-notice" role="status"><h4>该订单记录已上传</h4>' +
             '已找到该订单下的相同商品记录，无需再次保存。</div>';
     } else if (duplicateStatus === 'possible') {
-        html += '<div class="reason-card duplicate-notice" role="status"><h4>发现可能重复的记录</h4>' +
+        html += '<div class="reason-card reason-card-warning duplicate-notice" role="status"><h4>发现可能重复的记录</h4>' +
             '历史记录中有相同的购买信息，请先核对是否已经保存。</div>';
     }
-    html += '<div class="reason-card"><h4>解析提示</h4>' +
+    html += '<div class="reason-card reason-card-muted"><h4>解析提示</h4>' +
         htmlEscape(orderImageRecognitionSourceText(data && data.recognitionSource));
 
     if (!candidates.length) {
@@ -275,7 +275,7 @@ export function renderParseOrderImageResult(data, selectedIndex) {
             return warning.indexOf('展开商品标题') >= 0 || warning.indexOf('次卡') >= 0;
         });
         if (reviewWarnings.length) {
-            html += '<div class="reason-card" role="status"><h4>请核对</h4>' +
+            html += '<div class="reason-card reason-card-warning" role="status"><h4>请核对</h4>' +
                 htmlEscape(reviewWarnings.join('；')) + '</div>';
         }
         html += '<h4 class="section-title">识别结果</h4>';

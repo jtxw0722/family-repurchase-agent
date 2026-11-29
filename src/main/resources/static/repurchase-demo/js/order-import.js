@@ -47,7 +47,7 @@ export function renderOnlineImport() {
     target.className = '';
     var pages = Math.max(1, Math.ceil(state.onlineImportRows.length / ONLINE_IMPORT_PAGE_SIZE));
     state.onlineImportPage = Math.max(0, Math.min(state.onlineImportPage, pages - 1));
-    var html = '<h3>订单预览</h3><p id="online-import-count"></p><p role="status">' + htmlEscape(state.onlineImportMessage) + '</p>';
+    var html = '<h3>订单预览</h3><p id="online-import-count" class="muted-note"></p><p class="muted-note" role="status">' + htmlEscape(state.onlineImportMessage) + '</p>';
     html += '<div class="actions"><button type="button" class="btn btn-secondary btn-small" id="online-import-normal">勾选正常记录</button>' +
         '<button type="button" class="btn btn-secondary btn-small" id="online-import-none">全部不选</button>' +
         '<button type="button" class="btn btn-primary" id="online-import-save">确认勾选入库</button></div>';

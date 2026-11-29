@@ -2,15 +2,16 @@
 export function initInventory() {
     'use strict';
     const $ = id => document.getElementById('inventory-' + id);
+    const initializationPanel = $('init-panel');
     const units = ['kg','g','L','ml','袋','包','瓶','盒','件','个','卷','抽','片','支','罐','桶','套'];
     let selected = null;
     let inventoryProducts = [];
     let inventoryRows = [];
     let depletionAscending = true;
     let busy = false;
+    let initializationRequested = false;
     let initializationRows = [];
     let initializationRange = null;
-    let initializationFilter = {category:'', name:''};
     // 估算为只读请求；序号与日期/勾选签名共同隔离迟到响应，避免显示上一组选项的库存。
     let initializationEstimateSequence = 0;
     let initializationEstimateSignature = '';
@@ -28,6 +29,11 @@ export function initInventory() {
     const formattedRate = (value, missing) => value == null || value === '' ? missing : dailyRateFormat.format(value);
     // 库存列表仅格式化展示，不将两位小数用于数量确认、补货判断或保存。
     const formattedQuantity = value => formattedRate(value, '—');
+    function rateMetric(value, unit) {
+        const rate = formattedRate(value, '');
+        const text = rate ? escape(rate) + ' ' + escape(unit) + '/天' : '暂无';
+        return '<strong class="inventory-estimate-number">' + text + '</strong>';
+    }
     // 切换只控制可见性与浏览器校验，保留当前输入；自动模式保存时不提交隐藏的人工草稿。
     function updateConsumptionFields() {
         const manual = $('source').value === 'MANUAL';
@@ -41,25 +47,45 @@ export function initInventory() {
         $('message').textContent = text;
         $('message').hidden = !text;
     };
+    function settingsFeedback(text, state = '') {
+        const status = $('settings-feedback');
+        status.textContent = text;
+        status.hidden = !text;
+        status.setAttribute('data-state', state);
+    }
     async function api(path, body) {
         const response = await fetch('/api/inventory' + path, body ? {method:'POST', headers:{'Content-Type':'application/json'},body:JSON.stringify(body)} : {});
         const result = await response.json();
         if (!response.ok) throw new Error(result.error || '操作失败，请刷新核对后重试');
         return result;
     }
-    async function run(work) {
+    async function run(work, report = message) {
         if (busy) return;
         busy = true;
         try {
             const result = await work();
-            message(typeof result === 'string' ? result : '');
+            report(typeof result === 'string' ? result : '', false);
         }
-        catch (error) { message(error.message); }
-        finally { busy = false; updateInitializationConfirm(); }
+        catch (error) { report(error.message, true); }
+        finally {
+            busy = false;
+            updateInitializationConfirm();
+            queryInitializationOnOpen();
+        }
+    }
+    function newRequestKey() {
+        const generator = globalThis.crypto;
+        if (typeof generator?.randomUUID === 'function') return generator.randomUUID();
+        if (typeof generator?.getRandomValues === 'function') {
+            // 普通 HTTP 也能生成随机幂等键，服务端接受不透明字符串。
+            const bytes = generator.getRandomValues(new Uint8Array(16));
+            return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+        }
+        throw new Error('当前浏览器无法生成请求编号，请换用新版浏览器后重试。');
     }
     async function mutate(path, body) {
         const signature = path + JSON.stringify(body);
-        if (!pending.has(signature)) pending.set(signature, crypto.randomUUID());
+        if (!pending.has(signature)) pending.set(signature, newRequestKey());
         const result = await api(path, {...body, requestKey:pending.get(signature)});
         pending.delete(signature);
         return result;
@@ -101,7 +127,7 @@ export function initInventory() {
             return (a < b ? -1 : a > b ? 1 : 0) * (depletionAscending ? 1 : -1);
         });
         $('list').setAttribute('data-empty', String(rows.length === 0));
-        $('list').innerHTML = '<table><thead><tr>' + ['商品','预计当前库存','采用方式','剩余完整天数','耗尽日期','提醒日期','样本','操作'].map(x=>x === '耗尽日期' ? '<th aria-sort="' + (depletionAscending ? 'ascending' : 'descending') + '"><button class="inventory-sort-button" type="button" data-inventory-sort="depletion" aria-label="按耗尽日期' + (depletionAscending ? '降序' : '升序') + '排列">耗尽日期<span aria-hidden="true">' + (depletionAscending ? ' ↑' : ' ↓') + '</span></button></th>' : '<th>'+x+'</th>').join('') + '</tr></thead><tbody>' + rows.map(row => '<tr><td>' + escape(row.normalized_name) + replenishmentTag(row) + '</td><td>' + (row.estimate_pending ? '消耗待设置' : formattedQuantity(displayedValue(row,'estimated_quantity')) + ' ' + escape(displayedUnit(row))) + '</td><td>' + (row.effective_source === 'MANUAL' ? '用户自定义' : '自动估算') + '</td><td>' + shown(row.estimate_pending ? null : row.remaining_days) + '</td><td>' + shown(row.estimate_pending ? null : row.depletion_date) + '</td><td>' + shown(row.estimate_pending ? null : row.reminder_date) + '</td><td>' + escape(row.sample_label) + '</td><td><button class="btn btn-secondary btn-small" type="button" data-inventory-id="' + row.id + '">详情 / 设置</button></td></tr>').join('') + '</tbody></table>';
+        $('list').innerHTML = '<table><thead><tr>' + ['商品','预计当前库存','采用方式','剩余完整天数','预计耗尽日期','补货提醒日期','样本','操作'].map(x=>x === '预计耗尽日期' ? '<th aria-sort="' + (depletionAscending ? 'ascending' : 'descending') + '"><button class="inventory-sort-button" type="button" data-inventory-sort="depletion" aria-label="按预计耗尽日期' + (depletionAscending ? '降序' : '升序') + '排列">预计耗尽日期<span aria-hidden="true">' + (depletionAscending ? ' ↑' : ' ↓') + '</span></button></th>' : '<th>'+x+'</th>').join('') + '</tr></thead><tbody>' + rows.map(row => '<tr><td>' + escape(row.normalized_name) + replenishmentTag(row) + '</td><td>' + (row.estimate_pending ? '消耗待设置' : formattedQuantity(displayedValue(row,'estimated_quantity')) + ' ' + escape(displayedUnit(row))) + '</td><td>' + (row.effective_source === 'MANUAL' ? '用户自定义' : '自动估算') + '</td><td>' + shown(row.estimate_pending ? null : row.remaining_days) + '</td><td>' + shown(row.estimate_pending ? null : row.depletion_date) + '</td><td>' + shown(row.estimate_pending ? null : row.reminder_date) + '</td><td>' + escape(row.sample_label) + '</td><td><button class="btn btn-secondary btn-small" type="button" data-inventory-id="' + row.id + '">详情 / 设置</button></td></tr>').join('') + '</tbody></table>';
         if (!rows.length) $('list').innerHTML = '<div class="inventory-empty" role="status"><span class="inventory-empty-icon" aria-hidden="true">📦</span><div><strong>暂无库存记录</strong><p>可以同步购买记录，或在下方手动记录家中现有数量。</p></div></div>';
     }
     async function refresh() {
@@ -111,9 +137,12 @@ export function initInventory() {
         updateInitializationEstimate(true);
     }
     async function open(id) {
+        showDetail(await api('/' + id));
+    }
+    function showDetail(row) {
         const previousInventoryId = selected && selected.id;
-        selected = await api('/' + id);
-        const row = selected;
+        selected = row;
+        if (previousInventoryId !== row.id) settingsFeedback('');
         const unit = displayedUnit(row);
         const quantity = row.estimate_pending ? null : displayedValue(row,'estimated_quantity');
         populateInventoryUnits([unit,row.base_unit,row.manual_reference_unit]);
@@ -124,8 +153,15 @@ export function initInventory() {
         if (row.estimate_pending) timelineNotes.push('消耗待设置，暂无法估算当前库存。设置消耗周期后将按入库日期重新估算，也可以直接确认家中当前数量。');
         $('timeline-note').textContent = timelineNotes.join(' ');
         $('timeline-note').hidden = timelineNotes.length === 0;
-        // 仅强调估算数值及样本数，所有接口文本先转义，避免高亮标记引入HTML注入。
-        $('auto').innerHTML = '系统自动估算：<strong class="inventory-estimate-number">' + escape(formattedRate(displayedValue(row,'auto_daily_rate'), '暂无')) + ' ' + escape(unit) + '/天</strong>；有效购买明细 <strong class="inventory-estimate-number">' + shown(row.purchase_record_count) + '</strong> 条，周期 <strong class="inventory-estimate-number">' + shown(row.auto_sample_count) + '</strong> 个；' + escape(row.sample_label) + '。';
+        const manual = row.effective_source === 'MANUAL';
+        const effectiveRate = $('effective-rate');
+        effectiveRate.hidden = !manual;
+        effectiveRate.innerHTML = manual ? '当前采用（人工） ' + rateMetric(displayedValue(row,'effective_daily_rate'), unit) : '';
+        const automaticLabel = manual ? '系统自动估算（参考）' : '系统自动估算（当前采用）';
+        $('auto').innerHTML = automaticLabel + ' ' + rateMetric(displayedValue(row,'auto_daily_rate'), unit)
+            + '；有效购买明细 <strong class="inventory-estimate-number">' + shown(row.purchase_record_count)
+            + '</strong> 条，周期 <strong class="inventory-estimate-number">' + shown(row.auto_sample_count)
+            + '</strong> 个；' + escape(row.sample_label) + '。';
         // 无异常时不展示默认规则说明；真实的单位冲突或被排除样本原因仍需提示。
         const warning = [row.unit_warning,row.warnings].filter(value => value != null && String(value).trim()).join('；');
         $('warning').textContent = warning;
@@ -153,7 +189,7 @@ export function initInventory() {
                 if (signature.startsWith('/initialization/confirm')) pending.delete(signature);
             }
             // 重置后同步预览不能保留旧的灰显关联；重新查询不自动勾选或再次入库。
-            if (!$('init-panel').hidden && initializationIsCurrent()) {
+            if (initializationIsCurrent()) {
                 try { await queryInitialization(); }
                 catch (error) {
                     $('init-summary').textContent = '库存已重置，列表刷新失败，请重新查询。';
@@ -221,8 +257,10 @@ export function initInventory() {
         }
     }
     function filteredInitializationRows() {
-        return initializationRows.filter(row => (!initializationFilter.category || row.category === initializationFilter.category)
-            && (!initializationFilter.name || row.normalizedName === initializationFilter.name));
+        const category = $('init-category').value;
+        const name = $('init-name').value;
+        return initializationRows.filter(row => (!category || row.category === category)
+            && (!name || row.normalizedName === name));
     }
     // 只列出当前周期、所选品类的名称；同名购买明细合并为一个选项，切换品类时清理失效选择。
     function updateInitializationNames(preferredName = $('init-name').value) {
@@ -263,7 +301,6 @@ export function initInventory() {
         initializationRange = null;
         initializationRows = [];
         initializationSelected.clear();
-        initializationFilter = {category:'', name:''};
         $('init-category').innerHTML = '<option value="">全部品类</option>';
         $('init-category').value = '';
         updateInitializationNames('');
@@ -272,7 +309,10 @@ export function initInventory() {
         updateInitializationConfirm();
         updateInitializationEstimate();
     }
-    async function queryInitialization(preferredName = resetProductName || $('init-name').value) {
+    async function queryInitialization() {
+        const preferredCategory = resetProductName ? '' : $('init-category').value;
+        const preferredName = resetProductName || $('init-name').value;
+        initializationRequested = true;
         invalidateInitialization();
         const range = currentInitializationRange();
         if (!range.startDate || !range.endDate || range.startDate > range.endDate) throw new Error('请选择正确的开始日期和结束日期');
@@ -284,32 +324,27 @@ export function initInventory() {
         initializationRows = preview.records;
         const categories = [...new Set(initializationRows.map(row => row.category))].sort();
         $('init-category').innerHTML = '<option value="">全部品类</option>' + categories.map(category => '<option value="' + escape(category) + '">' + escape(category) + '</option>').join('');
-        $('init-category').value = '';
+        $('init-category').value = categories.includes(preferredCategory) ? preferredCategory : '';
         updateInitializationNames(preferredName);
-        initializationFilter = {category:'', name:$('init-name').value};
         resetProductName = '';
         renderInitialization();
-        return '已列出购买记录，请勾选后确认同步；未勾选的不会入库。';
+    }
+    function queryInitializationOnOpen() {
+        if (initializationPanel.open && !initializationRequested && !busy) run(queryInitialization);
     }
     const initialRange = defaultInitializationRange();
     $('init-start').value = initialRange.startDate;
     $('init-end').value = initialRange.endDate;
     $('init-start').max = initialRange.endDate;
     $('init-end').max = initialRange.endDate;
-    $('initialize').onclick = () => run(async () => {
-        $('init-panel').hidden = false;
-        $('initialize').setAttribute('aria-expanded','true');
-        return queryInitialization();
-    });
+    initializationPanel.ontoggle = queryInitializationOnOpen;
     $('init-query-form').onsubmit = event => { event.preventDefault(); run(queryInitialization); };
     ['init-start','init-end'].forEach(id => { $(id).oninput = invalidateInitialization; });
-    $('init-category').onchange = () => updateInitializationNames();
-    $('init-filter-form').onsubmit = event => {
-        event.preventDefault();
-        if (busy) return;
-        initializationFilter = {category:$('init-category').value, name:$('init-name').value};
-        renderInitialization();
+    $('init-category').onchange = () => {
+        updateInitializationNames();
+        if (initializationIsCurrent()) renderInitialization();
     };
+    $('init-name').onchange = () => { if (initializationIsCurrent()) renderInitialization(); };
     $('init-rows').onchange = event => {
         const checkbox = event.target.closest('[data-inventory-init-id]');
         if (!checkbox) return;
@@ -409,6 +444,9 @@ export function initInventory() {
                 $('product').value = productId;
                 selectManualProductUnit();
             }
+            $('detail-title').focus({preventScroll: true});
+            const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+            $('detail').scrollIntoView({behavior: reduceMotion ? 'auto' : 'smooth', block: 'start'});
         });
     };
     $('create-form').onsubmit = event => { event.preventDefault(); run(async () => {
@@ -426,9 +464,29 @@ export function initInventory() {
     $('reset').onclick = () => run(()=>change('reset',{}));
     $('source').onchange = updateConsumptionFields;
     updateConsumptionFields();
-    $('settings-form').onsubmit = event => { event.preventDefault(); run(()=>change('settings',{
-        source:$('source').value, referenceQuantity:$('source').value === 'MANUAL' ? $('reference-quantity').value || null : null,
-        referenceUnit:$('source').value === 'MANUAL' ? $('reference-unit').value : null,
-        referenceDays:$('source').value === 'MANUAL' ? $('reference-days').value || null : null, leadDays:Number($('lead').value)
-    })); };
+    $('settings-form').onsubmit = event => {
+        event.preventDefault();
+        run(async () => {
+            if (!selected) throw new Error('请先打开库存详情');
+            const source = $('source').value;
+            const manual = source === 'MANUAL';
+            const body = {
+                source,
+                referenceQuantity: manual ? $('reference-quantity').value || null : null,
+                referenceUnit: manual ? $('reference-unit').value : null,
+                referenceDays: manual ? $('reference-days').value || null : null,
+                leadDays: Number($('lead').value)
+            };
+            settingsFeedback('正在保存周期设置…');
+            $('settings-save').disabled = true;
+            try {
+                showDetail(await mutate('/' + selected.id + '/settings', body));
+                try { await refresh(); }
+                catch { return '周期设置已保存，库存列表暂未刷新。重新打开库存复购可查看最新列表。'; }
+                return '周期设置已保存。';
+            } finally {
+                $('settings-save').disabled = false;
+            }
+        }, (text, failed) => settingsFeedback(failed ? '保存周期设置失败：' + text : text, failed ? 'error' : 'success'));
+    };
 }

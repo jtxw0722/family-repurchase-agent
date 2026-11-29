@@ -50,9 +50,13 @@ VALUES ((SELECT id FROM normalization_rules WHERE rule_code = 'tissue'), '纸巾
 INSERT OR IGNORE INTO normalization_rule_keywords(rule_id, keyword, match_type, priority, enabled, source, created_at, updated_at)
 VALUES ((SELECT id FROM normalization_rules WHERE rule_code = 'tissue'), '抽纸', 'include', 100, 1, 'system', datetime('now'), datetime('now'));
 INSERT OR IGNORE INTO normalization_rule_keywords(rule_id, keyword, match_type, priority, enabled, source, created_at, updated_at)
+VALUES ((SELECT id FROM normalization_rules WHERE rule_code = 'tissue'), '挂抽', 'include', 100, 1, 'system', datetime('now'), datetime('now'));
+INSERT OR IGNORE INTO normalization_rule_keywords(rule_id, keyword, match_type, priority, enabled, source, created_at, updated_at)
 VALUES ((SELECT id FROM normalization_rules WHERE rule_code = 'tissue'), '面巾纸', 'include', 100, 1, 'system', datetime('now'), datetime('now'));
 INSERT OR IGNORE INTO normalization_rule_keywords(rule_id, keyword, match_type, priority, enabled, source, created_at, updated_at)
 VALUES ((SELECT id FROM normalization_rules WHERE rule_code = 'tissue'), '纸巾盒', 'exclude', 100, 1, 'system', datetime('now'), datetime('now'));
+INSERT OR IGNORE INTO normalization_rule_keywords(rule_id, keyword, match_type, priority, enabled, source, created_at, updated_at)
+VALUES ((SELECT id FROM normalization_rules WHERE rule_code = 'tissue'), '挂抽盒', 'exclude', 100, 1, 'system', datetime('now'), datetime('now'));
 INSERT OR IGNORE INTO normalization_rule_keywords(rule_id, keyword, match_type, priority, enabled, source, created_at, updated_at)
 VALUES ((SELECT id FROM normalization_rules WHERE rule_code = 'tissue'), '收纳盒', 'exclude', 100, 1, 'system', datetime('now'), datetime('now'));
 INSERT OR IGNORE INTO normalization_rule_keywords(rule_id, keyword, match_type, priority, enabled, source, created_at, updated_at)

@@ -68,4 +68,12 @@ public class PriceAnalysisApplicationService {
         return priceDecisionPolicy.decide(query.productName(), normalizedName,
                 query.price(), query.quantity(), query.unit(), history);
     }
+
+    /** 同一截图中的多个报价共享同一份历史样本，归一化结果已包含 SKU 匹配。 */
+    List<PriceDecisionResult> compareNormalizedQuotes(String productName, String normalizedName,
+                                                      double quantity, String unit, List<Double> prices) {
+        List<PurchaseRecord> history = purchaseRecordRepository.listPriceHistoryRecords(normalizedName);
+        return prices.stream().map(price -> priceDecisionPolicy.decide(productName, normalizedName,
+                price, quantity, unit, history)).toList();
+    }
 }
