@@ -4,16 +4,15 @@ import { initRecord, updateRecordMoreSummary, updateRecordNormalizedField, updat
 import { initNormalization, loadNormalizationLibrary, updateNormalizationFormMode } from "./normalization.js";
 import { initOrderImport } from "./order-import.js";
 import { initActions } from "./actions.js";
-import { initNavigation } from "./navigation.js?v=20261119-dashboards";
+import { initNavigation } from "./navigation.js";
 import { initHomeDashboard } from "./dashboard.js";
-import { initInventory } from "./inventory.js?v=20261126-inventory-detail";
-import { initAssistant } from "./assistant.js?v=20261129-chat-alignment";
+import { initInventory } from "./inventory.js";
+import { initAssistant } from "./assistant.js";
 
 export const modules = ["compare", "purchases", "record", "normalization", "order-import", "inventory", "assistant"];
-const VERSION = '20261129-chat-alignment';
 
 export async function loadModule(name) {
-    const response = await fetch(new URL('../modules/' + name + '.html?v=' + VERSION, import.meta.url));
+    const response = await fetch(new URL('../modules/' + name + '.html', import.meta.url));
     if (!response.ok) throw new Error('模块加载失败：' + name);
     return response.text();
 }

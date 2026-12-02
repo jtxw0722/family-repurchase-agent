@@ -6,6 +6,12 @@ spring:
     banner-mode: off
   config:
     import: optional:file:.env[.properties]
+  web:
+    resources:
+      cache:
+        cachecontrol:
+          # 静态资源使用固定 URL，缓存复用前由浏览器向服务端校验。
+          no-cache: true
   ai:
     mcp:
       server:
