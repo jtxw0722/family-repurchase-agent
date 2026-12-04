@@ -13,7 +13,8 @@ const markdownUrl = moduleUrl(read('vendor/markdown-it-15.0.3.min.js'));
 const assistant = import(moduleUrl(read('js/assistant.js')
     .replace('../vendor/markdown-it-15.0.3.min.js', markdownUrl)));
 
-function assistantHarness(options = {}) {
+const presets = JSON.parse(read('../../prompts/public/v1/presets.json'));
+async function assistantHarness(options = {}) {
     const nodes = new Map();
     const requests = [];
     const panel = makeNode();
@@ -48,6 +49,7 @@ function assistantHarness(options = {}) {
     };
     if (options.history) get('messages').append(makeNode());
     const context = vm.createContext({
+        presets,
         document: {getElementById: id => get(id.replace(/^assistant-/, '')), createElement: makeNode},
         MarkdownIt: class { disable() { return this; } render(text) { return text; } },
         TextDecoder,
@@ -62,7 +64,8 @@ function assistantHarness(options = {}) {
         }
     });
     const source = read('js/assistant.js').replace(/^import .*\r?\n/m, '').replace(/\bexport /g, '');
-    vm.runInContext(source + '\ninitAssistant();', context);
+    vm.runInContext(source + '\ninitAssistant(Promise.resolve(presets));', context);
+    await new Promise(setImmediate);
     return {
         get, input, requests,
         clickPrompt(textContent) { get('starters').dispatch('click', {target:{closest:() => ({textContent})}}); },
@@ -77,7 +80,7 @@ function assistantHarness(options = {}) {
     };
 }
 
-test('空聊天在消息区上方展示三个轻量快捷提问，点击只填入且保留草稿', () => {
+test('空聊天在消息区上方展示三个轻量快捷提问，点击只填入且保留草稿', async () => {
     const markup = read('modules/assistant.html');
     assert.doesNotMatch(markup, /今天想了解什么|assistant-starter-choices/);
     assert.match(markup, /<ol id="assistant-messages"[^>]*><\/ol>/);
@@ -85,10 +88,10 @@ test('空聊天在消息区上方展示三个轻量快捷提问，点击只填�
     assert.ok(markup.indexOf('id="assistant-starters"') < markup.indexOf('id="assistant-messages"'));
     assert.ok(markup.indexOf('id="assistant-messages"') < markup.indexOf('id="assistant-form"'));
     assert.match(markup, /placeholder="输入商品名称、价格或你想了解的问题，也可以上传商品或订单截图。"/);
-    const group = markup.match(/<div id="assistant-starters"[^>]*>([\s\S]*?)<\/div>/)[1];
-    const prompts = [...group.matchAll(/<button[^>]*type="button">([^<]+)<\/button>/g)].map(match => match[1]);
-    assert.deepEqual(prompts, ['这款商品现在值得买吗？', '查询商品历史价格', '查看库存与补货时间']);
-    const app = assistantHarness();
+    const app = await assistantHarness();
+    const prompts = app.get('starters').children.map(button => button.textContent);
+    assert.deepEqual(prompts, presets.starters);
+    assert.equal(prompts.length, 3);
     assert.equal(app.get('starters').hidden, false);
     assert.equal(app.get('messages').hidden, false);
     for (const prompt of prompts) {
@@ -108,7 +111,7 @@ test('空聊天在消息区上方展示三个轻量快捷提问，点击只填�
 });
 
 test('发送编辑后的文字按原流程保留对话，已有消息时隐藏初始提问', async () => {
-    const app = assistantHarness();
+    const app = await assistantHarness();
     app.clickPrompt('查询商品历史价格');
     app.input.value = '查询猫砂最近三个月的历史价格';
     await app.send();
@@ -120,11 +123,11 @@ test('发送编辑后的文字按原流程保留对话，已有消息时隐藏�
     app.input.value = '最近一次多少钱？';
     await app.send();
     assert.deepEqual(app.requests[1].body.history, [{question:'查询猫砂最近三个月的历史价格', answer:'已收到。'}]);
-    assert.equal(assistantHarness({history:true}).get('starters').hidden, true);
+    assert.equal((await assistantHarness({history:true})).get('starters').hidden, true);
 });
 
 test('首次发送失败时保留空消息区并恢复轻量快捷提问', async () => {
-    const app = assistantHarness({rejectRequests:true});
+    const app = await assistantHarness({rejectRequests:true});
     app.input.value = '查看库存与补货时间';
     await app.send();
     assert.equal(app.get('messages').childElementCount, 0);
@@ -134,7 +137,7 @@ test('首次发送失败时保留空消息区并恢复轻量快捷提问', async
 });
 
 test('Enter 复用发送表单，等待回复和按键长按时不会重复发送', async () => {
-    const app = assistantHarness();
+    const app = await assistantHarness();
     const empty = app.pressKey();
     assert.equal(empty.prevented, true);
     await empty.submitted;
@@ -151,8 +154,8 @@ test('Enter 复用发送表单，等待回复和按键长按时不会重复发�
     assert.equal(app.requests[0].body.message, '查猫粮库存');
 });
 
-test('Shift+Enter 与输入法确认保留原生输入行为', () => {
-    const app = assistantHarness();
+test('Shift+Enter 与输入法确认保留原生输入行为', async () => {
+    const app = await assistantHarness();
     app.input.value = '正在编辑';
     for (const event of [{shiftKey:true}, {isComposing:true}, {keyCode:229}, {ctrlKey:true}, {altKey:true}, {metaKey:true}, {key:'字'}]) {
         const key = app.pressKey(event);
@@ -164,7 +167,7 @@ test('Shift+Enter 与输入法确认保留原生输入行为', () => {
 });
 
 test('选中图片和点击快捷提问只准备输入，发送时仍走图片入口', async () => {
-    const app = assistantHarness();
+    const app = await assistantHarness();
     app.get('image').files = [{name:'商品.png', type:'image/png', size:100}];
     app.get('image').dispatch('change');
     app.clickPrompt('这款商品现在值得买吗？');

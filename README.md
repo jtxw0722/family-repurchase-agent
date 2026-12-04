@@ -92,6 +92,8 @@ Family Repurchase Agent 面向猫砂、纸巾、洗衣液等家庭常购商品�
 
 ## 本地数据与模型配置
 
+提示词统一放在 [src/main/resources/prompts](src/main/resources/prompts/README.md)，按场景和版本维护。修改后重新打包并重启服务。
+
 - **SQLite 数据库**默认使用 `data/family-repurchase.sqlite`，月报输出到 `reports/`，路径相对于服务端工作目录。网页上传的订单文件在内存解析，确认后只保存所选行的业务字段。
 - **订单截图解析**默认先尝试独立视觉模型，需要 `FAMILY_AGENT_PARSE_ORDER_IMAGE_MODEL_API_KEY`。调用失败时尝试本地 OCR，运行后端的主机需安装 `requirements-ocr.txt` 中的依赖。设置 `family-agent.parse-order-image.model.enabled=false` 可让订单截图解析仅使用本地 OCR。网页助手使用独立的聊天模型配置。 [应用配置](src/main/resources/application.yml)
 - **模型调用**会将聊天问题、近期问答、相关工具结果或待识别的截图发送给配置的服务。归一化建议会发送筛选后的候选样本。仓库配置开启了本地 LLM 调试转储，目录为 `logs/llm-debug`，可用 `family-agent.llm.debug-log-enabled=false` 关闭。

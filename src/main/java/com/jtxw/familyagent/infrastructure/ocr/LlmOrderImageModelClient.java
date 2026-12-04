@@ -4,11 +4,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jtxw.familyagent.infrastructure.llm.*;
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -30,16 +28,6 @@ public class LlmOrderImageModelClient implements OrderImageModelClient {
      * 订单截图 OCR 提示词版本。
      */
     private static final String PROMPT_VERSION = "model-ocr-v1";
-    /**
-     * 视觉 OCR 提示词资源路径。
-     */
-    private static final String PROMPT_RESOURCE = "prompts/parse-order-image/model-ocr-v1.md";
-    /**
-     * 用户消息中的固定任务说明。
-     */
-    private static final String USER_INSTRUCTION =
-            "请提取图片中的所有可见文字，尽量保持阅读顺序和换行。只返回 JSON："
-                    + "{\"rawText\":\"...\",\"warnings\":[]}";
 
     /**
      * 订单截图模型配置，保留现有外部配置契约。
@@ -100,8 +88,8 @@ public class LlmOrderImageModelClient implements OrderImageModelClient {
         LlmRequest request = new LlmRequest(
                 SCENE,
                 PROMPT_VERSION,
-                loadPrompt(),
-                USER_INSTRUCTION,
+                PromptTemplate.OCR_SYSTEM.text().trim(),
+                PromptTemplate.OCR_USER.text().strip(),
                 properties.getModelName().trim(),
                 0D,
                 null,
@@ -228,19 +216,6 @@ public class LlmOrderImageModelClient implements OrderImageModelClient {
             throw new OrderImageModelException("视觉模型 content 不是有效 JSON");
         }
         return normalizedContent.substring(firstBraceIndex, lastBraceIndex + 1);
-    }
-
-    /**
-     * 从 classpath 资源加载订单截图 OCR 系统提示词，加载失败时抛出安全异常。
-     *
-     * @return UTF-8 编码的订单截图 OCR 系统提示词
-     */
-    private String loadPrompt() {
-        try {
-            return new ClassPathResource(PROMPT_RESOURCE).getContentAsString(StandardCharsets.UTF_8).trim();
-        } catch (IOException exception) {
-            throw new OrderImageModelException("无法读取订单截图视觉模型提示词");
-        }
     }
 
     /**

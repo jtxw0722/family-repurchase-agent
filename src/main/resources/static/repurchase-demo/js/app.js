@@ -7,6 +7,7 @@ import { initActions } from "./actions.js";
 import { initNavigation } from "./navigation.js";
 import { initHomeDashboard } from "./dashboard.js";
 import { initInventory } from "./inventory.js";
+import { loadPromptPresets } from "./config.js";
 import { initAssistant } from "./assistant.js";
 
 export const modules = ["compare", "purchases", "record", "normalization", "order-import", "inventory", "assistant"];
@@ -30,7 +31,7 @@ export async function bootstrap() {
     initHomeDashboard();
     initNavigation();
     initInventory();
-    initAssistant();
+    initAssistant(loadPromptPresets());
     updateCompareNameEditor();
     updateNormalizationFormMode();
     updateCompareTotalQuantity();

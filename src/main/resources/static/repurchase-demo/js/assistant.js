@@ -80,7 +80,7 @@ function readImage(file) {
     });
 }
 
-export function initAssistant() {
+export function initAssistant(presets) {
     const form = document.getElementById('assistant-form');
     const dropZone = form.closest('.assistant-panel');
     const input = document.getElementById('assistant-message');
@@ -100,10 +100,24 @@ export function initAssistant() {
     let editableOrder = null;
     let dragDepth = 0;
 
+    let hasStarters = false;
     function updateShortcutVisibility() {
-        starters.hidden = messages.childElementCount > 0;
+        starters.hidden = !hasStarters || messages.childElementCount > 0;
     }
-    updateShortcutVisibility();
+    presets.then(({starters: questions}) => {
+        for (const text of questions) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'btn btn-secondary';
+            button.textContent = text;
+            starters.appendChild(button);
+        }
+        hasStarters = questions.length > 0;
+        updateShortcutVisibility();
+    }, () => {
+        // 快捷提问不可用时仍可手动输入。
+        starters.hidden = true;
+    });
 
     function clearAttachment() {
         selectedImage = null;

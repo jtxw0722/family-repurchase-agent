@@ -1,5 +1,6 @@
 package com.jtxw.familyagent.interfaces.mcp;
 
+import com.jtxw.familyagent.infrastructure.llm.PromptTemplate;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -149,12 +150,7 @@ public class RepurchaseMcpTools {
         return new McpServerFeatures.SyncToolSpecification(
                 McpSchema.Tool.builder().name("import_file")
                         .title("Import Order File")
-                        .description("""
-                                导入本地订单文件，适合处理淘宝 / 京东 / 拼多多等平台导出的 CSV 或 Excel 历史订单。
-                                工具只接受已配置安全目录下的文件路径；后端会完成表头识别、金额分摊、商品归一化、规格解析、去重和待复核项生成。
-                                owner 表示订单归属人，用于溯源和重复检测辅助，不参与价格基准隔离。
-                                适用于批量沉淀历史样本，不适用于实时访问电商账号或读取浏览器数据。
-                                """)
+                        .description(PromptTemplate.IMPORT_FILE.text())
                         .annotations(toolAnnotations("Import Order File", false, false, false))
                         .inputSchema(inputSchema(
                                 properties(
@@ -191,12 +187,7 @@ public class RepurchaseMcpTools {
         return new McpServerFeatures.SyncToolSpecification(
                 McpSchema.Tool.builder().name("record_purchase")
                         .title(title)
-                        .description("""
-                                录入已经结构化的购买样本，适合把用户手动确认的购买记录、截图解析结果或自然语言整理结果写入全家庭样本库。
-                                owner 表示订单归属人，用于溯源和重复检测辅助，不参与价格基准隔离。
-                                调用方只负责提供商品名、价格、数量、单位等字段；是否纳入价格基准、是否需要复核、是否疑似重复，均由后端规则判断。
-                                dryRun=true 时仅预览校验和归一化结果，dryRun=false 时才写入 purchase_records。
-                                """)
+                        .description(PromptTemplate.RECORD_PURCHASE.text())
                         .annotations(toolAnnotations(title, false, false, false))
                         .inputSchema(inputSchema(
                                 properties(
@@ -229,13 +220,7 @@ public class RepurchaseMcpTools {
         return new McpServerFeatures.SyncToolSpecification(
                 McpSchema.Tool.builder().name("search_purchase_records")
                         .title(title)
-                        .description("""
-                                按关键词检索原始历史购买记录，用于排查 compare_price 无可靠基线、商品归一化遗漏、历史样本来源或订单明细。
-                                该工具返回的是原始订单样本，不会生成标准价格基线，也不能直接替代 compare_price 的价格判断。
-                                owner 只是订单归属过滤条件；不传、空字符串或 null 时检索全家庭原始记录。
-                                按品牌与商品组合检索时拆成 keyword 和 productKeyword，例如“鲜朗猫粮”传“鲜朗”和“猫粮”。统计购买记录数使用 matchedCount。
-                                使用本工具回答时，应明确说明结果来自原始记录检索，可靠性低于已归一化的价格基线。
-                                """)
+                        .description(PromptTemplate.SEARCH_PURCHASE_RECORDS.text())
                         .annotations(toolAnnotations(title, true, false, true))
                         .inputSchema(inputSchema(
                                 properties(
@@ -273,12 +258,7 @@ public class RepurchaseMcpTools {
         return new McpServerFeatures.SyncToolSpecification(
                 McpSchema.Tool.builder().name("get_inventory")
                         .title(title)
-                        .description("""
-                                按规则库中的完整归一化名称查询一个商品的预计库存、剩余完整天数、耗尽日期和提醒日期。
-                                例如查询猫砂，用 normalizedName=猫砂。名称不明确时向用户确认。
-                                tracked=false 表示尚未建立库存档案；空值表示未知或不可估算，只有明确返回 0 才表示库存为零。
-                                回复时保留单位、库存状态和延后提醒信息。日期采用上海自然日，只查询，不修改库存。
-                                """)
+                        .description(PromptTemplate.GET_INVENTORY.text())
                         .annotations(toolAnnotations(title, true, false, true))
                         .inputSchema(inputSchema(properties(
                                 property("normalizedName", stringSchema("规则库中的完整归一化商品名称，例如 猫砂"))
@@ -316,13 +296,7 @@ public class RepurchaseMcpTools {
         return new McpServerFeatures.SyncToolSpecification(
                 McpSchema.Tool.builder().name("compare_price")
                         .title("Compare Product Price")
-                        .description("""
-                                家庭复购品价格分析主工具。
-                                只传 productName 时，返回该商品的全家庭历史价格基线，包括样本数、历史最低价、中位数、均价和代表性历史记录。
-                                同时传入 price、quantity、unit 时，会先计算当前单位价格，再与全家庭历史价格基线比较，输出好价、正常价格、偏贵或数据不足等判断。
-                                价格基线按归一化商品名称和相同计量单位统计，是同归一化商品参考价；品牌、材质和 SKU 的可比性需另行核对。
-                                price、quantity、unit 必须同时提供或同时省略；默认价格基准、比价分析和规则维护均使用全家庭样本。
-                                """)
+                        .description(PromptTemplate.COMPARE_PRICE.text())
                         .annotations(toolAnnotations("Compare Product Price", true, false, true))
                         .inputSchema(inputSchema(
                                 properties(
@@ -387,10 +361,7 @@ public class RepurchaseMcpTools {
         return new McpServerFeatures.SyncToolSpecification(
                 McpSchema.Tool.builder().name("generate_report")
                         .title("Generate Repurchase Price Report")
-                        .description("""
-                                生成指定月份的家庭复购品价格报告，汇总本地样本库中已纳入统计的购买记录、金额、待复核数量和价格分析结果。
-                                适合做阶段性复盘和留档，不用于实时比价；实时购买决策应优先使用 compare_price。
-                                """)
+                        .description(PromptTemplate.GENERATE_REPORT.text())
                         .annotations(toolAnnotations("Generate Repurchase Price Report", false, false, true))
                         .inputSchema(inputSchema(
                                 properties(property("month", stringSchema("报告月份，格式为 yyyy-MM"))),

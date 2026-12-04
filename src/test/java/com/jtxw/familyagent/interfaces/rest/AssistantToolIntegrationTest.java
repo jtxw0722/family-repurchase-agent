@@ -111,6 +111,20 @@ class AssistantToolIntegrationTest {
         MODEL_SERVER.stop(0);
     }
 
+    @Test
+    void publicPresetsOnlyExposeStarterQuestionsAndImportModes() throws Exception {
+        var response = mvc.perform(get("/api/assistant/prompt-presets"))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        var presets = objectMapper.readTree(response.getContentAsByteArray());
+        assertThat(presets.size()).isEqualTo(2);
+        assertThat(presets.path("starters").isArray()).isTrue();
+        assertThat(presets.path("starters")).isNotEmpty();
+        for (String mode : List.of("smart", "repeat", "all", "custom")) {
+            assertThat(presets.path("importModes").path(mode).asText()).isNotBlank();
+        }
+        mvc.perform(get("/prompts/assistant-chat/v1/system.md")).andExpect(status().isNotFound());
+    }
+
     /**
      * 同一条问题请求查价和查库存，包含拆包、多工具和越权工具，验证回填与最终流式文本。
      *

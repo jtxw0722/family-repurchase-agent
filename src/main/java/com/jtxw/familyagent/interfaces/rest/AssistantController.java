@@ -18,12 +18,14 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
@@ -89,6 +91,12 @@ public class AssistantController {
         this.screenshots = screenshots;
         this.objectMapper = objectMapper;
         this.eventWriter = objectMapper.writer().without(SerializationFeature.INDENT_OUTPUT);
+    }
+
+    /** 仅公开网页预设问题，不接受外部指定的资源路径。 */
+    @GetMapping(value = "/api/assistant/prompt-presets", produces = MediaType.APPLICATION_JSON_VALUE)
+    public ClassPathResource promptPresets() {
+        return new ClassPathResource("prompts/public/v1/presets.json");
     }
 
     /**

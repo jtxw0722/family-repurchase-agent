@@ -58,3 +58,24 @@ export const MODULE_HELP_TEXT = {
 export const ONLINE_IMPORT_PAGE_SIZE = 50;
 
 export const RULE_CODE_DEBOUNCE_MS = 600;
+
+// 首页和导入抽屉共享公开预设。请求失败时允许下次发送重新加载。
+let promptPresets;
+export function loadPromptPresets() {
+    if (!promptPresets) {
+        promptPresets = fetch('/api/assistant/prompt-presets').then(async response => {
+            if (!response.ok) throw new Error('提示词预设读取失败');
+            const data = await response.json();
+            const hasText = value => typeof value === 'string' && value.trim();
+            if (!Array.isArray(data.starters) || !data.starters.every(hasText)
+                || !['smart','repeat','all','custom'].every(mode => hasText(data.importModes?.[mode]))) {
+                throw new Error('提示词预设格式错误');
+            }
+            return data;
+        }).catch(error => {
+            promptPresets = null;
+            throw error;
+        });
+    }
+    return promptPresets;
+}
