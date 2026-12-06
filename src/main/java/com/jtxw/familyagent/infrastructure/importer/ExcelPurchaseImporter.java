@@ -54,8 +54,15 @@ public class ExcelPurchaseImporter {
      * @return 原始订单记录列表
      */
     public List<RawPurchaseRecord> importFile(Path file, String ownerOverride) {
-        try (InputStream inputStream = Files.newInputStream(file);
-             Workbook workbook = WorkbookFactory.create(inputStream)) {
+        try (InputStream inputStream = Files.newInputStream(file)) {
+            return importFile(file, ownerOverride, inputStream);
+        } catch (IOException e) {
+            throw new IllegalStateException("导入 Excel 文件失败", e);
+        }
+    }
+
+    public List<RawPurchaseRecord> importFile(Path file, String ownerOverride, InputStream inputStream) {
+        try (Workbook workbook = WorkbookFactory.create(inputStream)) {
             Sheet sheet = workbook.getSheetAt(0);
             Row headerRow = sheet.getRow(sheet.getFirstRowNum());
             if (headerRow == null) {
@@ -69,7 +76,9 @@ public class ExcelPurchaseImporter {
                 if (row == null || isBlankRow(row, headers.size())) {
                     continue;
                 }
-                valueRows.add(toValueMap(headers, row));
+                Map<String, String> values = toValueMap(headers, row);
+                values.put("_row", Integer.toString(rowIndex + 1));
+                valueRows.add(values);
             }
             if (OrderImportMapper.ImportSchema.CHINESE_ORDER_EXPORT.equals(schema)) {
                 valueRows = chineseOrderExportRowNormalizer.normalize(valueRows);
@@ -88,7 +97,7 @@ public class ExcelPurchaseImporter {
     }
 
     /**
-     * 从表头行读取非空表头名称。
+     * 读取表头并保留空列位置，避免后续字段错列。
      *
      * @param headerRow Excel 第一行表头
      * @return 表头名称列表，顺序与 Excel 列顺序一致
@@ -97,9 +106,7 @@ public class ExcelPurchaseImporter {
         List<String> headers = new ArrayList<>();
         for (int cellIndex = 0; cellIndex < headerRow.getLastCellNum(); cellIndex++) {
             String header = cellText(headerRow.getCell(cellIndex));
-            if (!header.isBlank()) {
-                headers.add(header);
-            }
+            headers.add(header);
         }
         return headers;
     }
@@ -114,7 +121,10 @@ public class ExcelPurchaseImporter {
     private Map<String, String> toValueMap(List<String> headers, Row row) {
         Map<String, String> values = new LinkedHashMap<>();
         for (int cellIndex = 0; cellIndex < headers.size(); cellIndex++) {
-            values.put(headers.get(cellIndex), cellText(row.getCell(cellIndex)));
+            String header = headers.get(cellIndex);
+            if (header.isBlank()) continue;
+            Cell cell = row.getCell(cellIndex);
+            values.put(header, OrderImportMapper.isSourceIdentityHeader(header) ? identityCellText(cell) : cellText(cell));
         }
         return values;
     }
@@ -133,6 +143,19 @@ public class ExcelPurchaseImporter {
             }
         }
         return true;
+    }
+
+    static String identityCellText(Cell cell) {
+        if (cell == null || cell.getCellType() == CellType.BLANK) return "";
+        if (cell.getCellType() == CellType.STRING) return cell.getStringCellValue().strip();
+        if (cell.getCellType() == CellType.NUMERIC && !DateUtil.isCellDateFormatted(cell)) {
+            double number = cell.getNumericCellValue();
+            // Excel can't guarantee more than 15 stored decimal digits for a numeric identifier.
+            if (number > 0 && number <= 999_999_999_999_999L && number == Math.rint(number)) {
+                return Long.toString((long) number);
+            }
+        }
+        return "?"; // Present but not trustworthy. Do not silently treat it as an absent SKU.
     }
 
     /**

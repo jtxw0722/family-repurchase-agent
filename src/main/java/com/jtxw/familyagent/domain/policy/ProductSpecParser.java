@@ -12,6 +12,8 @@ import java.util.List;
  */
 @Component
 public class ProductSpecParser {
+    private static final java.util.regex.Pattern COMPOUND_SPEC = java.util.regex.Pattern.compile(
+            "(?iu)\\d\\s*(?:kg|g|ml|L|斤|公斤|千克|克|升|毫升|片|抽|条)\\s*[+＋]");
     private final ProductNormalizer productNormalizer;
     private final List<UnitSpecParser> parsers;
 
@@ -31,6 +33,11 @@ public class ProductSpecParser {
             return parseByFamily(sku, productName, UnitFamily.WEIGHT);
         }
         return result;
+    }
+
+    public ProductSpecParseResult parseForImport(String sku, String productName, ProductRuleMatchResult ruleMatch) {
+        return sku != null && COMPOUND_SPEC.matcher(sku).find()
+                ? ProductSpecParseResult.requiresReview() : parse(sku, productName, ruleMatch);
     }
 
     public ProductSpecParseResult parse(String sku, String productName, ProductRuleMatchResult ruleMatch) {

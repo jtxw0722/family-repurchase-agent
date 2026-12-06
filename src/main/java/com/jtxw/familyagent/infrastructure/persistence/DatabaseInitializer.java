@@ -56,6 +56,7 @@ public class DatabaseInitializer implements ApplicationRunner {
             ensureRuntimeDirectories();
 
             executeSqlResource(SCHEMA_SQL_PATH);
+            ensureImportSourceColumns();
             ensurePurchaseRecordColumns();
             ensureReviewItemColumns();
             ensureNormalizationLlmTaskTable();
@@ -80,6 +81,15 @@ public class DatabaseInitializer implements ApplicationRunner {
             String trimmed = statement.trim();
             if (!trimmed.isBlank()) {
                 jdbcTemplate.execute(trimmed);
+            }
+        }
+    }
+
+    private void ensureImportSourceColumns() {
+        var columns = jdbcTemplate.queryForList("PRAGMA table_info(order_import_sources)");
+        for (String column : java.util.List.of("source_product_name", "source_identity_key", "source_order_time")) {
+            if (columns.stream().noneMatch(row -> column.equals(row.get("name")))) {
+                jdbcTemplate.execute("ALTER TABLE order_import_sources ADD COLUMN " + column + " TEXT");
             }
         }
     }
@@ -113,8 +123,13 @@ public class DatabaseInitializer implements ApplicationRunner {
         if (!columns.contains("normalization_rule")) {
             jdbcTemplate.execute("ALTER TABLE purchase_records ADD COLUMN normalization_rule TEXT");
         }
-        jdbcTemplate.update("UPDATE purchase_records SET product_amount = total_amount WHERE product_amount IS NULL AND total_amount IS NOT NULL");
-        jdbcTemplate.update("UPDATE purchase_records SET paid_amount = total_amount WHERE paid_amount IS NULL AND total_amount IS NOT NULL");
+        // The legacy columns needed a backfill when they were introduced. NULL now also means an unknown line amount.
+        if (!columns.contains("product_amount")) {
+            jdbcTemplate.update("UPDATE purchase_records SET product_amount = total_amount WHERE product_amount IS NULL AND total_amount IS NOT NULL");
+        }
+        if (!columns.contains("paid_amount")) {
+            jdbcTemplate.update("UPDATE purchase_records SET paid_amount = total_amount WHERE paid_amount IS NULL AND total_amount IS NOT NULL");
+        }
         jdbcTemplate.update("UPDATE purchase_records SET amount_source = 'paid_amount' WHERE amount_source IS NULL OR amount_source = ''");
     }
 

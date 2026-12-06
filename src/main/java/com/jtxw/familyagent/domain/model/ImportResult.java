@@ -10,9 +10,9 @@ import io.swagger.v3.oas.annotations.media.Schema;
 @Schema(description = "订单导入结果")
 public class ImportResult {
     /**
-     * 导入批次 ID
+     * 导入批次 ID。所有明细已存在且无对应本地批次时为 0。
      */
-    @Schema(description = "导入批次 ID", example = "1")
+    @Schema(description = "导入批次 ID，无需创建且无可复用批次时为 0", example = "1")
     private final long batchId;
     /**
      * 文件中解析到的总记录数
@@ -34,6 +34,7 @@ public class ImportResult {
      */
     @Schema(description = "面向调用方展示的导入结果说明", example = "导入完成")
     private final String message;
+    private ImportFeedback feedback;
 
     public ImportResult(long batchId, int totalCount, int importedCount, int reviewCount, String message) {
         this.batchId = batchId;
@@ -41,6 +42,15 @@ public class ImportResult {
         this.importedCount = importedCount;
         this.reviewCount = reviewCount;
         this.message = message;
+    }
+
+    public ImportFeedback getFeedback() {
+        return feedback;
+    }
+
+    public ImportResult withFeedback(ImportFeedback feedback) {
+        this.feedback = feedback;
+        return this;
     }
 
     public long batchId() {

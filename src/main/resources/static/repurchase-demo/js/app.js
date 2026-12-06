@@ -3,6 +3,7 @@ import { initCompare, updateCompareNameEditor, updateCompareTotalQuantity } from
 import { initRecord, updateRecordMoreSummary, updateRecordNormalizedField, updateRecordTotalQuantity } from "./record.js";
 import { initNormalization, loadNormalizationLibrary, updateNormalizationFormMode } from "./normalization.js";
 import { initOrderImport } from "./order-import.js";
+import { initImportReview } from "./import-review.js";
 import { initActions } from "./actions.js";
 import { initNavigation } from "./navigation.js";
 import { initHomeDashboard } from "./dashboard.js";
@@ -27,6 +28,7 @@ export async function bootstrap() {
     initRecord();
     initNormalization();
     initOrderImport();
+    initImportReview();
     initActions();
     initHomeDashboard();
     initNavigation();

@@ -2,6 +2,7 @@ package com.jtxw.familyagent.application;
 
 import com.jtxw.familyagent.application.command.ImportFileCommand;
 import com.jtxw.familyagent.common.ClockUtils;
+import com.jtxw.familyagent.domain.model.ImportFeedback;
 import com.jtxw.familyagent.domain.model.ImportResult;
 import com.jtxw.familyagent.domain.model.PurchaseRecord;
 import com.jtxw.familyagent.domain.model.RawPurchaseRecord;
@@ -9,15 +10,25 @@ import com.jtxw.familyagent.domain.policy.*;
 import com.jtxw.familyagent.infrastructure.config.NormalizationProperties;
 import com.jtxw.familyagent.infrastructure.importer.CsvPurchaseImporter;
 import com.jtxw.familyagent.infrastructure.importer.ExcelPurchaseImporter;
-import com.jtxw.familyagent.infrastructure.persistence.DatabaseInitializer;
 import com.jtxw.familyagent.infrastructure.persistence.ImportBatchRepository;
+import com.jtxw.familyagent.infrastructure.persistence.OrderImportProvenance;
+import com.jtxw.familyagent.infrastructure.persistence.OrderImportProvenance.Match;
+import com.jtxw.familyagent.infrastructure.persistence.OrderImportProvenance.Source;
 import com.jtxw.familyagent.infrastructure.persistence.PurchaseRecordRepository;
 import com.jtxw.familyagent.infrastructure.persistence.ReviewItemRepository;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
+import java.io.FilterInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.HashSet;
+import java.security.DigestInputStream;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -81,11 +92,10 @@ public class ImportApplicationService {
      */
     private static final String ZERO_PAYMENT_TRIAL_KEYWORD = "试用";
 
-    private final DatabaseInitializer databaseInitializer;
     private final CsvPurchaseImporter csvPurchaseImporter;
     private final ExcelPurchaseImporter excelPurchaseImporter;
     private final OrderAmountAllocationPolicy orderAmountAllocationPolicy;
-    private final DuplicateDetectionPolicy duplicateDetectionPolicy;
+    private final OrderImportProvenance provenance;
     private final PaymentAdjustmentPolicy paymentAdjustmentPolicy;
     private final OwnerNormalizer ownerNormalizer;
     private final PurchaseTimeNormalizer purchaseTimeNormalizer;
@@ -96,13 +106,15 @@ public class ImportApplicationService {
     private final PurchaseRecordRepository purchaseRecordRepository;
     private final ReviewItemRepository reviewItemRepository;
     private final NormalizationProperties normalizationProperties;
+    private final TransactionTemplate transaction;
+    private final ImportedProductResolver importedProductResolver;
+    private final ImportedPurchaseRefresh purchaseRefresh;
 
     @Autowired
-    public ImportApplicationService(DatabaseInitializer databaseInitializer,
-                                    CsvPurchaseImporter csvPurchaseImporter,
+    public ImportApplicationService(CsvPurchaseImporter csvPurchaseImporter,
                                     ExcelPurchaseImporter excelPurchaseImporter,
                                     OrderAmountAllocationPolicy orderAmountAllocationPolicy,
-                                    DuplicateDetectionPolicy duplicateDetectionPolicy,
+                                    OrderImportProvenance provenance,
                                     PaymentAdjustmentPolicy paymentAdjustmentPolicy,
                                     OwnerNormalizer ownerNormalizer,
                                     PurchaseTimeNormalizer purchaseTimeNormalizer,
@@ -112,12 +124,14 @@ public class ImportApplicationService {
                                     ImportBatchRepository importBatchRepository,
                                     PurchaseRecordRepository purchaseRecordRepository,
                                     ReviewItemRepository reviewItemRepository,
-                                    NormalizationProperties normalizationProperties) {
-        this.databaseInitializer = databaseInitializer;
+                                    NormalizationProperties normalizationProperties,
+                                    PlatformTransactionManager transactionManager,
+                                    ImportedProductResolver importedProductResolver,
+                                    ImportedPurchaseRefresh purchaseRefresh) {
         this.csvPurchaseImporter = csvPurchaseImporter;
         this.excelPurchaseImporter = excelPurchaseImporter;
         this.orderAmountAllocationPolicy = orderAmountAllocationPolicy;
-        this.duplicateDetectionPolicy = duplicateDetectionPolicy;
+        this.provenance = provenance;
         this.paymentAdjustmentPolicy = paymentAdjustmentPolicy;
         this.ownerNormalizer = ownerNormalizer;
         this.purchaseTimeNormalizer = purchaseTimeNormalizer;
@@ -128,31 +142,14 @@ public class ImportApplicationService {
         this.purchaseRecordRepository = purchaseRecordRepository;
         this.reviewItemRepository = reviewItemRepository;
         this.normalizationProperties = normalizationProperties;
+        this.transaction = new TransactionTemplate(transactionManager);
+        this.importedProductResolver = importedProductResolver;
+        this.purchaseRefresh = purchaseRefresh;
     }
 
-    public ImportApplicationService(DatabaseInitializer databaseInitializer,
-                                    CsvPurchaseImporter csvPurchaseImporter,
+    public ImportApplicationService(CsvPurchaseImporter csvPurchaseImporter,
                                     ExcelPurchaseImporter excelPurchaseImporter,
-                                    DuplicateDetectionPolicy duplicateDetectionPolicy,
-                                    PaymentAdjustmentPolicy paymentAdjustmentPolicy,
-                                    OwnerNormalizer ownerNormalizer,
-                                    PurchaseTimeNormalizer purchaseTimeNormalizer,
-                                    LearningProductNameNormalizer productNameNormalizer,
-                                    QuantityUnitParser quantityUnitParser,
-                                    UnitPriceCalculator unitPriceCalculator,
-                                    ImportBatchRepository importBatchRepository,
-                                    PurchaseRecordRepository purchaseRecordRepository,
-                                    ReviewItemRepository reviewItemRepository) {
-        this(databaseInitializer, csvPurchaseImporter, excelPurchaseImporter, new OrderAmountAllocationPolicy(),
-                duplicateDetectionPolicy, paymentAdjustmentPolicy, ownerNormalizer, purchaseTimeNormalizer, productNameNormalizer,
-                quantityUnitParser, unitPriceCalculator, importBatchRepository, purchaseRecordRepository,
-                reviewItemRepository, legacyReviewProperties());
-    }
-
-    public ImportApplicationService(DatabaseInitializer databaseInitializer,
-                                    CsvPurchaseImporter csvPurchaseImporter,
-                                    ExcelPurchaseImporter excelPurchaseImporter,
-                                    DuplicateDetectionPolicy duplicateDetectionPolicy,
+                                    OrderImportProvenance provenance,
                                     PaymentAdjustmentPolicy paymentAdjustmentPolicy,
                                     OwnerNormalizer ownerNormalizer,
                                     PurchaseTimeNormalizer purchaseTimeNormalizer,
@@ -162,11 +159,31 @@ public class ImportApplicationService {
                                     ImportBatchRepository importBatchRepository,
                                     PurchaseRecordRepository purchaseRecordRepository,
                                     ReviewItemRepository reviewItemRepository,
-                                    NormalizationProperties normalizationProperties) {
-        this(databaseInitializer, csvPurchaseImporter, excelPurchaseImporter, new OrderAmountAllocationPolicy(),
-                duplicateDetectionPolicy, paymentAdjustmentPolicy, ownerNormalizer, purchaseTimeNormalizer,
+                                    PlatformTransactionManager transactionManager) {
+        this(csvPurchaseImporter, excelPurchaseImporter, new OrderAmountAllocationPolicy(),
+                provenance, paymentAdjustmentPolicy, ownerNormalizer, purchaseTimeNormalizer, productNameNormalizer,
+                quantityUnitParser, unitPriceCalculator, importBatchRepository, purchaseRecordRepository,
+                reviewItemRepository, legacyReviewProperties(), transactionManager, null, null);
+    }
+
+    public ImportApplicationService(CsvPurchaseImporter csvPurchaseImporter,
+                                    ExcelPurchaseImporter excelPurchaseImporter,
+                                    OrderImportProvenance provenance,
+                                    PaymentAdjustmentPolicy paymentAdjustmentPolicy,
+                                    OwnerNormalizer ownerNormalizer,
+                                    PurchaseTimeNormalizer purchaseTimeNormalizer,
+                                    LearningProductNameNormalizer productNameNormalizer,
+                                    QuantityUnitParser quantityUnitParser,
+                                    UnitPriceCalculator unitPriceCalculator,
+                                    ImportBatchRepository importBatchRepository,
+                                    PurchaseRecordRepository purchaseRecordRepository,
+                                    ReviewItemRepository reviewItemRepository,
+                                    NormalizationProperties normalizationProperties,
+                                    PlatformTransactionManager transactionManager) {
+        this(csvPurchaseImporter, excelPurchaseImporter, new OrderAmountAllocationPolicy(),
+                provenance, paymentAdjustmentPolicy, ownerNormalizer, purchaseTimeNormalizer,
                 productNameNormalizer, quantityUnitParser, unitPriceCalculator, importBatchRepository,
-                purchaseRecordRepository, reviewItemRepository, normalizationProperties);
+                purchaseRecordRepository, reviewItemRepository, normalizationProperties, transactionManager, null, null);
     }
 
     /**
@@ -216,14 +233,48 @@ public class ImportApplicationService {
     public ImportResult importFile(ImportFileCommand command) {
         Path file = command.file();
         String ownerOverride = command.ownerOverride();
-        databaseInitializer.initialize();
-        List<RawPurchaseRecord> rawRecords = orderAmountAllocationPolicy.allocate(importRawRecords(file, ownerOverride));
+        String filename = file.getFileName().toString().toLowerCase(java.util.Locale.ROOT);
+        List<RawPurchaseRecord> parsed;
+        var digest = OrderImportProvenance.sha256();
+        try (var input = new DigestInputStream(Files.newInputStream(file), digest)) {
+            // The parser may close its wrapper or stop before EOF. Digest the exact stream it read, including trailing bytes.
+            parsed = importRawRecords(file, ownerOverride, filename, new FilterInputStream(input) {
+                @Override public void close() { }
+            });
+            input.transferTo(OutputStream.nullOutputStream());
+        } catch (IOException e) {
+            throw new IllegalStateException("无法读取导入文件", e);
+        }
+        String ownerScope = parsed.stream().map(raw -> ownerNormalizer.normalize(raw.owner())).distinct().sorted()
+                .collect(java.util.stream.Collectors.joining("\n"));
+        if (parsed.isEmpty()) ownerScope = ownerNormalizer.normalize(ownerOverride);
+        String fileKey = OrderImportProvenance.fileKey(digest.digest(), ownerScope,
+                filename.endsWith(CSV_FILE_SUFFIX) ? "csv" : "xlsx");
+        List<RawPurchaseRecord> rawRecords = orderAmountAllocationPolicy.allocate(parsed);
+        List<Source> sources = provenance.sources(fileKey, rawRecords);
+        return transaction.execute(status -> persistFile(file, fileKey, rawRecords, sources));
+    }
+
+    private ImportResult persistFile(Path file, String fileKey, List<RawPurchaseRecord> rawRecords, List<Source> sources) {
+        provenance.serializeWrites();
+        var feedback = new ImportFeedback();
+        ImportResult prior = provenance.completedBatch(fileKey);
+        if (prior != null) {
+            feedback.recordDuplicates(rawRecords.size());
+            return prior.withFeedback(feedback);
+        }
+        if (!sources.isEmpty() && sources.stream().allMatch(source -> provenance.exactOrOrderMatch(source) == Match.EXACT)) {
+            feedback.recordDuplicates(rawRecords.size());
+            return new ImportResult(0, rawRecords.size(), 0, 0, "所有明细均已导入，本次未创建批次。").withFeedback(feedback);
+        }
+
         long batchId = importBatchRepository.create(file.toString());
-
-        ImportWorkflowResult workflowResult = importRecords(file, batchId, rawRecords);
+        Set<ImportedPurchaseRefresh.Product> affected = new LinkedHashSet<>();
+        ImportWorkflowResult workflowResult = importRecords(file, batchId, rawRecords, sources, feedback, affected);
         importBatchRepository.complete(batchId, rawRecords.size(), workflowResult.importedCount(), workflowResult.reviewCount());
-
-        return buildImportResult(batchId, rawRecords.size(), workflowResult);
+        provenance.completeFile(fileKey, batchId);
+        if (purchaseRefresh != null) purchaseRefresh.afterCommit(affected, feedback);
+        return buildImportResult(batchId, rawRecords.size(), workflowResult).withFeedback(feedback);
     }
 
     /**
@@ -231,16 +282,17 @@ public class ImportApplicationService {
      *
      * @param file          订单文件路径
      * @param ownerOverride 订单归属人覆盖值
+     * @param filename 规范化后缀的文件名
+     * @param input 与文件摘要共享的输入流
      * @return 原始购买记录列表
      * @throws IllegalArgumentException 文件类型不支持时抛出
      */
-    private List<RawPurchaseRecord> importRawRecords(Path file, String ownerOverride) {
-        String filename = file.getFileName().toString().toLowerCase();
+    private List<RawPurchaseRecord> importRawRecords(Path file, String ownerOverride, String filename, InputStream input) {
         if (filename.endsWith(CSV_FILE_SUFFIX)) {
-            return csvPurchaseImporter.importFile(file, ownerOverride);
+            return csvPurchaseImporter.importFile(file, ownerOverride, input);
         }
         if (filename.endsWith(EXCEL_FILE_SUFFIX)) {
-            return excelPurchaseImporter.importFile(file, ownerOverride);
+            return excelPurchaseImporter.importFile(file, ownerOverride, input);
         }
         throw new IllegalArgumentException("不支持的订单文件类型，仅支持 .csv 和 .xlsx：" + file);
     }
@@ -251,19 +303,21 @@ public class ImportApplicationService {
      * @param file       源文件路径，用于记录 sourceFile
      * @param batchId    当前导入批次 ID
      * @param rawRecords 原始购买记录列表
+     * @param sources 与购买记录对应的来源元数据
      * @return 导入工作流统计结果，包含 importedCount、reviewCount、duplicateCount
      */
-    private ImportWorkflowResult importRecords(Path file, long batchId, List<RawPurchaseRecord> rawRecords) {
-        // 当前批次内的订单指纹，用于识别同一个文件中的重复行
-        Set<String> currentBatchFingerprints = new HashSet<>();
+    private ImportWorkflowResult importRecords(Path file, long batchId, List<RawPurchaseRecord> rawRecords,
+            List<Source> sources, ImportFeedback feedback, Set<ImportedPurchaseRefresh.Product> affected) {
         // 待复核统计
         int reviewCount = 0;
         // 成功入库统计
         int importedCount = 0;
         // 重复统计
         int duplicateCount = 0;
-        for (RawPurchaseRecord raw : rawRecords) {
-            ImportedRecordResult recordResult = importSingleRecord(file, batchId, raw, currentBatchFingerprints);
+        var resolver = importedProductResolver == null ? null : importedProductResolver.snapshot();
+        for (int i = 0; i < rawRecords.size(); i++) {
+            ImportedRecordResult recordResult = importSingleRecord(file, batchId, rawRecords.get(i), sources.get(i),
+                    resolver, feedback, affected);
             importedCount += recordResult.importedCount();
             reviewCount += recordResult.reviewCount();
             duplicateCount += recordResult.duplicateCount();
@@ -277,33 +331,49 @@ public class ImportApplicationService {
      * @param file                     源文件路径
      * @param batchId                  导入批次 ID
      * @param raw                      原始购买记录
-     * @param currentBatchFingerprints 当前批次内已导入记录的指纹集合，用于批次内去重
+     * @param source 持久化去重和审计所需的来源信息
      * @return 单条记录的导入统计结果
      */
     private ImportedRecordResult importSingleRecord(Path file,
                                                     long batchId,
                                                     RawPurchaseRecord raw,
-                                                    Set<String> currentBatchFingerprints) {
-        String normalizedOrderTime = purchaseTimeNormalizer.normalizeImportedOrderTime(raw.orderTime());
+                                                    Source source, ImportedProductResolver.Snapshot resolver,
+                                                    ImportFeedback feedback, Set<ImportedPurchaseRefresh.Product> affected) {
+        Match match = provenance.exactOrOrderMatch(source);
+        if (match == Match.EXACT) {
+            feedback.recordDuplicates(1);
+            return new ImportedRecordResult(0, 0, 1);
+        }
+
+        String normalizedOrderTime;
+        try {
+            normalizedOrderTime = purchaseTimeNormalizer.normalizeImportedOrderTime(raw.orderTime());
+        } catch (IllegalArgumentException invalid) {
+            if (raw.importSource() == null) throw invalid;
+            normalizedOrderTime = null;
+        }
+        boolean invalidSource = raw.importSource() != null && (normalizedOrderTime == null
+                || normalizedOrderTime.isBlank() || "unknown".equals(raw.platform()));
         String normalizedOwner = ownerNormalizer.normalize(raw.owner());
         // 统一在导入用例中执行商品归一化，使 REST 和 MCP 导入使用同一套规则。
-        ProductNameNormalizationResult nameResult = productNameNormalizer.normalize(raw.productName(), raw.sku());
+        boolean onlineTemplate = raw.importSource() != null && resolver != null;
+        ProductNameNormalizationResult nameResult = onlineTemplate
+                ? resolver.resolve(raw, normalizedOwner).name()
+                : productNameNormalizer.normalize(raw.productName(), raw.sku());
+        if (invalidSource && ImportedProductResolver.NON_REPURCHASE.equals(nameResult.matchedRule())) {
+            nameResult = new ProductNameNormalizationResult(raw.productName(), null, 0, NORMALIZATION_RULE_LEGACY_FALLBACK, true);
+        }
         String normalizedName = nameResult.normalizedName();
         // 负向别名是人工确认过的误判样本：自动排除，但不再生成归一化复核噪音。
         PaymentAdjustmentPolicy.PaymentAdjustmentResult amountResult = paymentAdjustmentPolicy.adjust(raw);
         Double totalAmount = amountResult.totalAmount();
 
         // 规格解析使用归一化后的标准品类和目标单位；高置信结果会覆盖原始"件"等粗粒度单位。
-        QuantityUnitParseResult quantityResult = quantityUnitParser.parse(
-                nameResult.normalizedName(),
-                nameResult.targetUnit(),
-                raw.productName(),
-                raw.sku(),
-                totalAmount,
-                raw.quantity(),
-                raw.unit()
-        );
-        Double resolvedQuantity = quantityResult.quantity() == null ? raw.quantity() : quantityResult.quantity();
+        QuantityUnitParseResult quantityResult = onlineTemplate
+                ? resolver.parseQuantity(raw, nameResult, totalAmount, quantityUnitParser)
+                : quantityUnitParser.parseImported(raw, nameResult, totalAmount);
+        Double resolvedQuantity = raw.importSource() == null && quantityResult.quantity() == null
+                ? raw.quantity() : quantityResult.quantity();
         String resolvedUnit = quantityResult.unit() == null || quantityResult.unit().isBlank()
                 ? raw.unit()
                 : quantityResult.unit();
@@ -313,16 +383,14 @@ public class ImportApplicationService {
         }
 
         // 低置信规格仍保留购买记录，便于人工复核，但默认排除出正式价格基准线
-        boolean normalizationReviewRequired = nameResult.needReview() || quantityResult.needReview();
+        boolean normalizationReviewRequired = nameResult.needReview() || quantityResult.needReview() || invalidSource;
 
         // 候选记录先按正常订单构造，用于生成去重指纹和查询历史重复
         PurchaseRecord candidate = buildDuplicateCandidate(
                 batchId, normalizedOrderTime, raw, normalizedOwner, normalizedName,
                 resolvedQuantity, resolvedUnit, totalAmount, amountResult, unitPrice, file);
 
-        // 同时检查历史数据库和当前批次，避免重复导入影响价格统计和价格报告
-        boolean duplicate = duplicateDetectionPolicy.isDuplicate(candidate, currentBatchFingerprints,
-                purchaseRecordRepository.existsDuplicate(candidate));
+        boolean duplicate = match == Match.REVIEW || provenance.resemblesHistory(source, candidate);
 
         // 疑似重复订单默认排除统计，后续可通过人工复核恢复纳入
         PurchaseRecord record = buildPurchaseRecord(
@@ -331,11 +399,30 @@ public class ImportApplicationService {
                 duplicate, normalizationReviewRequired, nameResult, file);
 
         long recordId = purchaseRecordRepository.save(record);
+        provenance.save(recordId, source, amountResult.amountSource(), quantityResult.quantity(), quantityResult.unit(), normalizedOrderTime);
 
         ReviewCreationResult reviewResult = createReviewItems(recordId, duplicate, nameResult,
                 quantityResult, amountResult, raw, totalAmount);
 
-        return new ImportedRecordResult(1, reviewResult.reviewCount(), reviewResult.duplicateCount());
+        int reviewCount = reviewResult.reviewCount();
+        if (onlineTemplate && !ImportedProductResolver.NON_REPURCHASE.equals(nameResult.matchedRule())
+                && !amountResult.reviewRequired() && ImportedProductResolver.paymentStage(raw.productName(), raw.sku())) {
+            reviewItemRepository.create(recordId, ImportedProductResolver.PAYMENT_STAGE_REVIEW, ImportedProductResolver.PAYMENT_STAGE_MESSAGE);
+            reviewCount++;
+        }
+        if (invalidSource && !"ORDER_IMPORT_PARSE_ERROR".equals(amountResult.reviewReasonCode())) {
+            reviewItemRepository.create(recordId, "ORDER_IMPORT_PARSE_ERROR", "购买日期或平台无法确定，需人工核对。");
+            reviewCount++;
+        }
+        if (ImportedProductResolver.NON_REPURCHASE.equals(nameResult.matchedRule())) {
+            reviewItemRepository.recordAutomaticImportExclusion(recordId,
+                    ImportedProductResolver.exclusionReason(raw.productName(), raw.sku()));
+            reviewCount = 0;
+        }
+        boolean included = DECISION_INCLUDE.equals(record.decision());
+        feedback.recordSaved(included, reviewCount > 0);
+        if (included) affected.add(new ImportedPurchaseRefresh.Product(record.normalizationRule(), record.normalizedName()));
+        return new ImportedRecordResult(1, reviewCount, reviewResult.duplicateCount());
     }
 
     /**
@@ -413,7 +500,8 @@ public class ImportApplicationService {
                                                ProductNameNormalizationResult nameResult,
                                                Path file) {
         String decision = duplicate || normalizationReviewRequired || amountResult.reviewRequired()
-                || raw.specReviewRequired()
+                || raw.specReviewRequired() || ImportedProductResolver.NON_REPURCHASE.equals(nameResult.matchedRule())
+                || (raw.importSource() != null && raw.paidAmount() != null && raw.paidAmount() == 0)
                 ? DECISION_EXCLUDE : DECISION_INCLUDE;
         String dedupeStatus = duplicate ? DEDUPE_STATUS_DUPLICATE : DEDUPE_STATUS_UNIQUE;
         return new PurchaseRecord(
@@ -458,7 +546,7 @@ public class ImportApplicationService {
             reviewCount++;
             duplicateCount++;
         }
-        if (shouldCreateProductNameReview(nameResult)) {
+        if (shouldCreateProductNameReview(nameResult) || raw.importSource() != null && nameResult.needReview()) {
             reviewItemRepository.create(recordId, REVIEW_REASON_PRODUCT_NAME_NORMALIZATION,
                     "商品归一化置信度较低，matchedRule=" + nameResult.matchedRule()
                             + "，confidence=" + nameResult.confidence());
@@ -475,10 +563,12 @@ public class ImportApplicationService {
             // 金额折算会影响单价和价格统计，必须保留人工确认入口
             reviewItemRepository.create(recordId, amountResult.reviewReasonCode(), amountResult.reviewReasonMessage());
             reviewCount++;
-        } else if (shouldCreateRawSpecReview(raw, quantityResult)) {
+        }
+        if (shouldCreateRawSpecReview(raw, quantityResult)
+                && (!amountResult.reviewRequired() || ImportedProductResolver.NON_REPURCHASE.equals(nameResult.matchedRule()))) {
             reviewItemRepository.create(recordId, raw.specReviewReasonCode(), raw.specReviewReasonMessage());
             reviewCount++;
-        } else if (totalAmount != null && totalAmount == 0D) {
+        } else if (!amountResult.reviewRequired() && totalAmount != null && totalAmount == 0D) {
             if (!isTrustedZeroPayment(raw)) {
                 // 无明确赠品或试用标识的 0 元记录仍需人工确认，避免售后补发、组合支付等场景误入库
                 reviewItemRepository.create(recordId, REVIEW_REASON_ZERO_PAYMENT, "实付金额为 0，需确认是否赠品、试用、售后补发或购物金抵扣。");

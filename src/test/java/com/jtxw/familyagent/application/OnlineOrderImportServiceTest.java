@@ -45,7 +45,8 @@ class OnlineOrderImportServiceTest {
         service = new OnlineOrderImportService(new OnlineOrderFileReader(),
                 specs, new ChineseOrderExportRowNormalizer(),
                 new OrderAmountAllocationPolicy(), new PaymentAdjustmentPolicy(), rules, new PurchaseTimeNormalizer(),
-                new OwnerNormalizer(), new PurchaseRecordRepository(jdbc), new NormalizationRuleRepository(jdbc));
+                new OwnerNormalizer(), new PurchaseRecordRepository(jdbc), new NormalizationRuleRepository(jdbc),
+                new OrderImportProvenance(jdbc, ""), new ReviewItemRepository(jdbc), new QuantityUnitParser());
     }
 
     /** 预览不写记录、批次或复核；响应只包含白名单，并且实际购买件数参与总含量计算。 */
@@ -54,7 +55,8 @@ class OnlineOrderImportServiceTest {
         assertThat(preview.rows()).hasSize(1);
         assertThat(preview.rows().get(0).quantity()).isEqualTo(20D);
         assertThat(preview.rows().get(0).amount()).isEqualTo(160D);
-        assertThat(preview.rows().get(0).selected()).isTrue();
+        assertThat(preview.rows().get(0).selected()).isFalse();
+        assertThat(preview.rows().get(0).candidates()).containsExactly("猫砂");
         assertThat(new ObjectMapper().writeValueAsString(preview)).doesNotContain("987654321012345678", "SECRET_ADDRESS", "13800000000", "PRIVATE_TRACKING", "商品链接", "online-order.csv");
         assertThat(count("purchase_records")).isZero();
         assertThat(count("raw_import_batches")).isZero();
@@ -84,7 +86,7 @@ class OnlineOrderImportServiceTest {
     @Test void duplicateGiftAndInvalidRowsMustNotBeSelected() {
         String normal = line("1", "猫砂", "5kg", "1", "40", "40", "交易成功");
         var row = preview(normal).rows().get(0);
-        service.commit(List.of(row));
+        service.commit(List.of(edit(row, true, row.productName(), row.amount(), row.quantity(), row.normalizedName())));
         var duplicate = preview(normal + line("2", "猫砂", "5kg", "1", "40", "40", "交易成功"));
         assertThat(duplicate.rows()).allMatch(item -> !item.selected() && item.warnings().stream().anyMatch(value -> value.contains("重复")));
         var gift = preview(line("3", "【赠品】猫砂", "1kg", "1", "10", "0", "交易成功")).rows().get(0);
@@ -120,7 +122,8 @@ class OnlineOrderImportServiceTest {
         factory.addAdvice(new org.springframework.transaction.interceptor.TransactionInterceptor(manager,
                 new org.springframework.transaction.annotation.AnnotationTransactionAttributeSource()));
         var transactional = (OnlineOrderImportService) factory.getProxy();
-        assertThatThrownBy(() -> transactional.commit(List.of(first, second))).isInstanceOf(org.springframework.dao.DataAccessException.class);
+        var selected = edit(first, true, first.productName(), first.amount(), first.quantity(), first.normalizedName());
+        assertThatThrownBy(() -> transactional.commit(List.of(selected, second))).isInstanceOf(org.springframework.dao.DataAccessException.class);
         assertThat(count("purchase_records")).isZero();
     }
 
@@ -218,7 +221,7 @@ class OnlineOrderImportServiceTest {
     /** 创建用户选择并修改后的业务行，丢弃服务端提示内容以验证服务端重新校验。 */
     private OnlineImportRow edit(OnlineImportRow row, boolean selected, String name, Double amount, Double quantity, String normalized) {
         return new OnlineImportRow(row.rowNumber(), name, normalized, row.sku(), amount, quantity, row.unit(), row.platform(),
-                row.purchaseDate(), row.owner(), row.shopName(), selected, List.of());
+                row.purchaseDate(), row.owner(), row.shopName(), selected, List.of(), row.importToken());
     }
     /** 获取隔离表的行数，表名只来自测试常量。 */
     private int count(String table) { return jdbc.queryForObject("SELECT COUNT(*) FROM " + table, Integer.class); }

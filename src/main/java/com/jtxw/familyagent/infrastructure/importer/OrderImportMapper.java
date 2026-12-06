@@ -1,6 +1,8 @@
 package com.jtxw.familyagent.infrastructure.importer;
 
 import com.jtxw.familyagent.domain.model.RawPurchaseRecord;
+import com.jtxw.familyagent.domain.model.ImportLineSource;
+import com.jtxw.familyagent.domain.model.SourceProductIdentity;
 import com.jtxw.familyagent.domain.policy.*;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
@@ -8,6 +10,7 @@ import org.springframework.stereotype.Component;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -128,6 +131,9 @@ public class OrderImportMapper {
      * 中文订单模板字段：商品链接。
      */
     private static final String CHINESE_HEADER_PRODUCT_LINK = "商品链接";
+    private static final String TAOBAO_ITEM_ID_HEADER = "淘宝商品ID";
+    static final List<String> SOURCE_PRODUCT_ID_HEADERS = List.of(TAOBAO_ITEM_ID_HEADER, "商品ID");
+    static final List<String> SOURCE_SKU_ID_HEADERS = List.of("SKU ID", "SKU_ID", "SKUID");
     /**
      * 中文订单模板字段：型号款式。
      */
@@ -259,7 +265,7 @@ public class OrderImportMapper {
     public RawPurchaseRecord map(ImportSchema schema, Map<String, String> values, Path file, String ownerOverride) {
         return switch (schema) {
             case STANDARD -> readStandardRecord(values, file, ownerOverride);
-            case CHINESE_ORDER_EXPORT -> readChineseOrderExportRecord(values, file, ownerOverride);
+            case CHINESE_ORDER_EXPORT -> readChineseOrderOrReview(values, file, ownerOverride);
         };
     }
 
@@ -328,6 +334,36 @@ public class OrderImportMapper {
      * @param ownerOverride 导入时指定的订单归属人
      * @return 原始订单记录；返回 null 表示该行应跳过
      */
+    private RawPurchaseRecord readChineseOrderOrReview(Map<String, String> values, Path file, String ownerOverride) {
+        try {
+            return readChineseOrderExportRecord(values, file, ownerOverride);
+        } catch (IllegalArgumentException | ArithmeticException invalid) {
+            String title = get(values, CHINESE_HEADER_PRODUCT_NAME);
+            String sku = get(values, CHINESE_HEADER_MODEL_STYLE);
+            String link = get(values, CHINESE_HEADER_PRODUCT_LINK);
+            String platform = inferPlatform(link);
+            String identity = sourceIdentity(values, platform);
+            var src = new ImportLineSource(sourceRow(values), get(values, "_order_group"),
+                    firstNonBlank(get(values, CHINESE_HEADER_MAIN_ORDER_ID), get(values, CHINESE_HEADER_ORDER_ID),
+                            get(values, CHINESE_HEADER_ORDER_NO)), get(values, CHINESE_HEADER_SUB_ORDER_ID), link,
+                    parseOrNull(get(values, CHINESE_HEADER_QUANTITY)), DEFAULT_UNIT_PIECE,
+                    parseOrNull(get(values, CHINESE_HEADER_PRODUCT_AMOUNT)), parseOrNull(get(values, CHINESE_HEADER_PAID_AMOUNT)),
+                    parseOrNull(get(values, CHINESE_HEADER_SHIPPING_FEE)), identity);
+            return new RawPurchaseRecord(get(values, CHINESE_HEADER_ORDER_TIME), identity == null ? platform : PLATFORM_TAOBAO,
+                    resolveOwner("", file, ownerOverride), title.isBlank() ? "未识别商品" : title, sku, "", "",
+                    null, DEFAULT_UNIT_PIECE, null, DEFAULT_CURRENCY).withImportSource(src)
+                    .withAmountReview("order_import_parse_error", "ORDER_IMPORT_PARSE_ERROR", "原始订单字段解析失败，需人工核对。");
+        }
+    }
+
+    private Double parseOrNull(String value) {
+        try {
+            return parseDouble(value);
+        } catch (IllegalArgumentException ignored) {
+            return null;
+        }
+    }
+
     private RawPurchaseRecord readChineseOrderExportRecord(Map<String, String> values, Path file, String ownerOverride) {
         // 交易关闭不代表有效购买，导入阶段直接跳过，避免进入价格统计和价格报告
         if (!TRADE_STATUS_SUCCESS.equals(get(values, CHINESE_HEADER_ORDER_STATUS))) {
@@ -335,10 +371,17 @@ public class OrderImportMapper {
         }
         String orderTime = get(values, CHINESE_HEADER_ORDER_TIME);
         String platform = inferPlatform(get(values, CHINESE_HEADER_PRODUCT_LINK));
+        String identity = sourceIdentity(values, platform);
+        if (identity != null) platform = PLATFORM_TAOBAO;
         String owner = resolveOwner("", file, ownerOverride);
         Double purchaseQuantity = parseDouble(get(values, CHINESE_HEADER_QUANTITY));
-        Double lineProductAmount = multiplyAmount(parseDouble(get(values, CHINESE_HEADER_PRODUCT_AMOUNT)), purchaseQuantity);
+        Double sourceProductAmount = parseDouble(get(values, CHINESE_HEADER_PRODUCT_AMOUNT));
+        Double lineProductAmount = multiplyAmount(sourceProductAmount, purchaseQuantity);
         Double paidAmount = parseDouble(get(values, CHINESE_HEADER_PAID_AMOUNT));
+        Double shippingFee = parseDouble(get(values, CHINESE_HEADER_SHIPPING_FEE));
+        String orderId = firstNonBlank(get(values, CHINESE_HEADER_MAIN_ORDER_ID),
+                get(values, CHINESE_HEADER_ORDER_ID), get(values, CHINESE_HEADER_ORDER_NO));
+        String orderGroup = get(values, "_order_group");
         return buildRecord(
                 orderTime,
                 platform,
@@ -353,10 +396,32 @@ public class OrderImportMapper {
                 paidAmount,
                 lineProductAmount,
                 paidAmount,
-                parseDouble(get(values, CHINESE_HEADER_SHIPPING_FEE)),
+                shippingFee,
                 DEFAULT_CURRENCY,
                 true
-        );
+        ).withImportSource(new ImportLineSource(sourceRow(values), orderGroup, orderId, get(values, CHINESE_HEADER_SUB_ORDER_ID),
+                get(values, CHINESE_HEADER_PRODUCT_LINK), purchaseQuantity, DEFAULT_UNIT_PIECE, sourceProductAmount,
+                paidAmount, shippingFee, identity));
+    }
+
+    private String sourceIdentity(Map<String, String> values, String platform) {
+        if (!PLATFORM_TAOBAO.equals(platform) && !PLATFORM_UNKNOWN.equals(platform)) return null;
+        String link = values.getOrDefault(ChineseOrderExportRowNormalizer.ORIGINAL_PRODUCT_LINK,
+                get(values, CHINESE_HEADER_PRODUCT_LINK));
+        boolean trustedPlatform = SourceProductIdentity.isTaobaoLink(get(values, CHINESE_HEADER_PRODUCT_LINK));
+        return SourceProductIdentity.taobao(
+                sourceId(values, trustedPlatform ? SOURCE_PRODUCT_ID_HEADERS : List.of(TAOBAO_ITEM_ID_HEADER)),
+                link, sourceId(values, SOURCE_SKU_ID_HEADERS),
+                get(values, CHINESE_HEADER_MODEL_STYLE));
+    }
+
+    static boolean isSourceIdentityHeader(String header) {
+        return SOURCE_PRODUCT_ID_HEADERS.contains(header) || SOURCE_SKU_ID_HEADERS.contains(header);
+    }
+
+    private String sourceId(Map<String, String> values, List<String> headers) {
+        var ids = headers.stream().map(header -> get(values, header)).filter(value -> !value.isBlank()).distinct().toList();
+        return ids.isEmpty() ? null : ids.size() == 1 ? ids.get(0) : "";
     }
 
     /**
@@ -400,13 +465,22 @@ public class OrderImportMapper {
                                           String currency,
                                           boolean paidAmountIncludesShipping) {
         ProductRuleMatchResult ruleMatch = productRuleMatcher.match(productName);
-        ProductSpecParseResult spec = productSpecParser.parse(sku, productName, ruleMatch);
+        if (paidAmountIncludesShipping && !ruleMatch.matched()) {
+            ruleMatch = productRuleMatcher.match(sku);
+        }
+        ProductSpecParseResult spec = paidAmountIncludesShipping ? productSpecParser.parseForImport(sku, productName, ruleMatch)
+                : productSpecParser.parse(sku, productName, ruleMatch);
         Double resolvedQuantity = spec.parsed() ? spec.quantity() : quantity;
         String resolvedUnit = spec.parsed() ? spec.unit() : unit;
+        if (paidAmountIncludesShipping && spec.parsed()) {
+            resolvedQuantity = quantity == null || !Double.isFinite(quantity) || quantity <= 0 ? null
+                    : BigDecimal.valueOf(spec.quantity()).multiply(BigDecimal.valueOf(quantity)).doubleValue();
+        }
         String specReviewReasonCode = resolveSpecReviewReasonCode(spec);
         return new RawPurchaseRecord(
                 orderTime, platform, owner, orderGroupKey, productName, sku, category, subCategory, resolvedQuantity, resolvedUnit,
-                totalAmount, productAmount == null ? totalAmount : productAmount, paidAmount == null ? totalAmount : paidAmount,
+                totalAmount, productAmount == null && !paidAmountIncludesShipping ? totalAmount : productAmount,
+                paidAmount == null && !paidAmountIncludesShipping ? totalAmount : paidAmount,
                 shippingFee, currency, spec.reviewRequired(), specReviewReasonCode,
                 spec.reviewRequired() ? specReviewMessage(specReviewReasonCode) : null,
                 paidAmountIncludesShipping, null, false, null, null
@@ -449,6 +523,11 @@ public class OrderImportMapper {
      * @param purchaseQuantity  淘宝订单购买件数
      * @return 当前商品行金额，单位为元
      */
+    private int sourceRow(Map<String, String> values) {
+        String row = get(values, "_row");
+        return row.isBlank() ? 0 : Integer.parseInt(row);
+    }
+
     private Double multiplyAmount(Double unitProductAmount, Double purchaseQuantity) {
         if (unitProductAmount == null) {
             return null;
@@ -625,7 +704,13 @@ public class OrderImportMapper {
         if (normalized.isBlank()) {
             return null;
         }
-        return Double.parseDouble(normalized);
+        try {
+            double value = Double.parseDouble(normalized);
+            if (Double.isFinite(value)) return value;
+        } catch (NumberFormatException ignored) {
+            // Cells can contain unrelated personal text. Do not return or log the token.
+        }
+        throw new IllegalArgumentException("订单金额或数量格式无效");
     }
 
     /**
@@ -639,7 +724,8 @@ public class OrderImportMapper {
      */
     private String inferPlatform(String link) {
         String value = link == null ? "" : link.toLowerCase(Locale.ROOT);
-        if (value.contains(PLATFORM_DOMAIN_TAOBAO) || value.contains(PLATFORM_DOMAIN_TMALL)) {
+        if (value.contains(PLATFORM_DOMAIN_TAOBAO) || value.contains(PLATFORM_DOMAIN_TMALL)
+                || SourceProductIdentity.isTaobaoLink(link)) {
             return PLATFORM_TAOBAO;
         }
         if (value.contains(PLATFORM_DOMAIN_JD)) {

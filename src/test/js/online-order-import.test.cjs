@@ -60,18 +60,47 @@ test('内存上传不携带文件名，预览后释放文件选择，且不会�
     assert.equal(h.requests.length,1);
 });
 
+test('无法归一化的明细默认勾选进入审核，保存后展示样本及跟踪状态',async()=>{
+    const h=harness();
+    h.get('online-order-file').files=[{name:'audit.csv',size:100}];
+    const preview=h.ui.previewOnlineImport();
+    await new Promise(setImmediate);
+    h.requests[0].success({rows:[row({selected:false,normalizedName:'',reviewIntake:true,
+        normalizationStatus:'UNKNOWN',importToken:'pending'})],skippedRows:0});
+    await preview;
+    assert.equal(h.ui.rows()[0].selected,true);
+    assert.equal(h.ui.onlineRowInvalid(h.ui.rows()[0]),false);
+    const save=h.ui.saveOnlineImport();
+    h.requests[1].success({savedRows:[2],feedback:{automaticallyNormalized:0,pending:1,excluded:0,duplicate:0,
+        estimates:[{normalizedName:'猫砂',state:'READY',sampleLabel:'少样本'},{normalizedName:'洗衣液',state:'UNTRACKED'}]}});
+    await save;
+    assert.match(h.get('import-result').innerHTML,/待人工确认 1 条/);
+    assert.match(h.get('import-result').innerHTML,/猫砂（少样本）/);
+    assert.match(h.get('import-result').innerHTML,/尚未建立库存档案 1 种（洗衣液）/);
+});
+
 test('确认只发送勾选后的编辑字段，不携带原文或其他额外属性',async()=>{
     const h=harness();
-    h.ui.setRows([row({amount:42,sourceText:'PRIVATE',fileName:'SECRET',contentBase64:'RAW'}),row({rowNumber:3,selected:false})]);
+    h.ui.setRows([row({amount:42,sourceText:'PRIVATE',fileName:'SECRET',contentBase64:'RAW',importToken:'signed-preview'}),row({rowNumber:3,selected:false})]);
     const pending=h.ui.saveOnlineImport();
     assert.equal(h.requests.length,1);
     assert.equal(h.requests[0].payload.length,1);
     assert.equal(h.requests[0].payload[0].amount,42);
+    assert.equal(h.requests[0].payload[0].importToken,'signed-preview');
     assert.doesNotMatch(JSON.stringify(h.requests[0].payload),/PRIVATE|SECRET|RAW|contentBase64|fileName|sourceText/);
     h.requests[0].success({savedRows:[2],duplicateRows:[]});
     await pending;
     assert.equal(h.ui.rows().length,1);
     assert.equal(h.ui.rows()[0].rowNumber,3);
+});
+
+test('已标为待审核的金额和含量允许留空提交',async()=>{
+    const h=harness();h.ui.setRows([row({amount:null,quantity:null,amountPending:true,quantityPending:true,importToken:'review-token'})]);
+    const pending=h.ui.saveOnlineImport();
+    assert.equal(h.requests[0].payload[0].amount,null);
+    assert.equal(h.requests[0].payload[0].quantity,null);
+    assert.equal(h.requests[0].payload[0].importToken,'review-token');
+    h.requests[0].success({savedRows:[2],duplicateRows:[]});await pending;
 });
 
 test('确认时发现的新重复项取消勾选，保留核对提示',async()=>{

@@ -56,6 +56,7 @@ export function initNavigation() {
         }
         updateModuleHelp(moduleName);
         if (moduleName === 'normalization' || moduleName === 'compare') loadNormalizationLibrary(false);
+        if (moduleName === 'import') $('load-import-reviews')?.click?.();
     }
 
     function collapseAssistant() {

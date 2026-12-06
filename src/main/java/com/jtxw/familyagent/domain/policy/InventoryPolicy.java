@@ -149,7 +149,7 @@ public final class InventoryPolicy {
         int size = rates.size();
         BigDecimal median = size == 0 ? null : rates.get(size / 2);
         if (size > 0 && size % 2 == 0) { median = median.add(rates.get(size / 2 - 1)).divide(new BigDecimal("2"), SCALE, RoundingMode.HALF_UP); }
-        return new Estimate(median, size, purchases.size(), size == 0 ? "数据不足" : size < lowSampleThreshold ? "少样本" : "历史估算");
+        return new Estimate(median, size, purchases.size(), size == 0 ? "数据不足" : size == 1 || size < lowSampleThreshold ? "少样本" : "历史估算");
     }
 
     /**

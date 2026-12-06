@@ -1,6 +1,7 @@
 package com.jtxw.familyagent.interfaces.rest;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -14,9 +15,11 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -54,11 +57,14 @@ class OnlineOrderImportIntegrationTest {
         byte[] upload = json.writeValueAsBytes(Map.of("contentBase64", Base64.getEncoder().encodeToString(csv.getBytes(StandardCharsets.UTF_8)), "format", "csv", "owner", "tester"));
         var result = mvc.perform(post("/api/tools/online-order-import/preview").contentType("application/json").content(upload))
                 .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
-                .andExpect(jsonPath("$.rows[0].quantity").value(10)).andExpect(jsonPath("$.rows[0].selected").value(true))
+                .andExpect(jsonPath("$.rows[0].quantity").value(10)).andExpect(jsonPath("$.rows[0].selected").value(false))
+                .andExpect(jsonPath("$.rows[0].reviewIntake").value(true))
                 .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
         assertThat(result).doesNotContain("PRIVATE_ADDRESS", "PRIVATE_TRACKING", "13800000000", "987654321012345678");
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM purchase_records", Integer.class)).isZero();
-        byte[] confirm = json.writeValueAsBytes(json.readTree(result).get("rows"));
+        var pendingRows = json.readTree(result).get("rows");
+        ((ObjectNode) pendingRows.get(0)).put("selected", true);
+        byte[] confirm = json.writeValueAsBytes(pendingRows);
         mvc.perform(post("/api/tools/online-order-import/commit").contentType("application/json").content(confirm))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.savedRows.length()").value(1));
         mvc.perform(post("/api/tools/online-order-import/commit").contentType("application/json").content(confirm))
@@ -69,5 +75,32 @@ class OnlineOrderImportIntegrationTest {
                 .doesNotContain("PRIVATE_ADDRESS", "PRIVATE_TRACKING", "13800000000", "987654321012345678");
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM raw_import_batches", Integer.class)).isZero();
         assertThat(logs.getAll()).doesNotContain("PRIVATE_ADDRESS", "PRIVATE_TRACKING", "13800000000", "987654321012345678");
+        verifyAutomaticExclusionRoundTrip(csv);
+    }
+
+    private void verifyAutomaticExclusionRoundTrip(String csv) throws Exception {
+        String apparel = csv.replace("猫砂", "测试羽绒服").replace("5kg", "XL");
+        byte[] upload = json.writeValueAsBytes(Map.of("contentBase64",
+                Base64.getEncoder().encodeToString(apparel.getBytes(StandardCharsets.UTF_8)), "format", "csv", "owner", "tester"));
+        var response = mvc.perform(post("/api/tools/online-order-import/preview").contentType("application/json").content(upload))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.rows[0].normalizationStatus").value("EXCLUDED"))
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        var rows = json.readTree(response).get("rows");
+        ((ObjectNode) rows.get(0)).put("selected", true);
+        mvc.perform(post("/api/tools/online-order-import/commit").contentType("application/json").content(json.writeValueAsBytes(rows)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.feedback.excluded").value(1));
+        var queue = mvc.perform(get("/api/tools/import-review").param("includeResolved", "true"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.counts.excluded").value(1))
+                .andExpect(jsonPath("$.groups[0].rows[0].exclusionMode").value("automatic"))
+                .andExpect(jsonPath("$.groups[0].rows[0].sourceProductAmount").value(20))
+                .andExpect(jsonPath("$.groups[0].rows[0].sourceIdentityKey").doesNotExist())
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        long id = json.readTree(queue).get("groups").get(0).get("rows").get(0).get("id").asLong();
+        byte[] reopen = json.writeValueAsBytes(Map.of("recordIds", List.of(id), "action", "reopen"));
+        mvc.perform(post("/api/tools/import-review").contentType("application/json").content(reopen))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.updated").value(1)).andExpect(jsonPath("$.counts.excluded").value(0));
+        mvc.perform(post("/api/tools/import-review").contentType("application/json").content(reopen))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.updated").value(0));
+        assertThat(jdbc.queryForObject("SELECT decision FROM purchase_records WHERE id=?", String.class, id)).isEqualTo("exclude");
     }
 }

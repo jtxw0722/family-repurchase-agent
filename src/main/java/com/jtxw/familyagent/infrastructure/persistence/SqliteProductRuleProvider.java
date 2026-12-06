@@ -3,6 +3,7 @@ package com.jtxw.familyagent.infrastructure.persistence;
 import com.jtxw.familyagent.domain.policy.ProductRule;
 import com.jtxw.familyagent.domain.policy.ProductRuleProvider;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 
@@ -23,6 +24,7 @@ public class SqliteProductRuleProvider implements ProductRuleProvider {
     }
 
     @Override
+    @Transactional(readOnly = true)
     public List<ProductRule> listEnabledRules() {
         return normalizationRuleRepository.listEnabledProductRules();
     }

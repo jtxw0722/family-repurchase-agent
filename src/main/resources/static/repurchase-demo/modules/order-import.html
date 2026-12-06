@@ -15,4 +15,24 @@
             <div id="import-result" class="empty-state"><div><strong>等待上传订单</strong><span>解析后可修改商品信息，再勾选需要保存的记录。</span></div></div>
         </div>
     </div>
+    <section class="panel panel-inner" aria-labelledby="import-review-title">
+        <h2 id="import-review-title">导入待审核</h2>
+        <div class="actions">
+            <button class="btn btn-secondary" type="button" id="load-import-reviews">刷新审核</button>
+            <label><input type="checkbox" id="import-review-show-resolved"> 显示已确认和已排除记录</label>
+        </div>
+        <p id="import-review-counts" role="status"></p>
+        <div class="form-grid">
+            <label>标准商品<select id="import-review-rule"><option value="">选择标准商品</option></select></label>
+            <label>每件含量（仅规格不明时填写）<input id="import-review-single-quantity" type="number" min="0" step="any"></label>
+            <label>含量单位<input id="import-review-single-unit" type="text" maxlength="12" placeholder="如 kg"></label>
+            <label><input type="checkbox" id="import-review-remember" checked> 下次复用已核实的同归属、同平台商品和规格</label>
+        </div>
+        <div class="actions">
+            <button class="btn btn-primary" type="button" id="import-review-confirm">确认所选商品</button>
+            <button class="btn btn-secondary" type="button" id="import-review-exclude">排除所选明细</button>
+        </div>
+        <p id="import-review-feedback" role="status"></p>
+        <div id="import-review-list"></div>
+    </section>
 </section>

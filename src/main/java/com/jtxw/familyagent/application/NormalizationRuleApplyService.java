@@ -216,6 +216,10 @@ public class NormalizationRuleApplyService {
             return new NormalizationApplyRuleToRecordsItem(record.id(), record.productName(), record.sku(),
                     STATUS_SKIPPED, before, null, List.of("记录为重复订单或 dedupe_status 非 unique，跳过自动回填"));
         }
+        if (reviewItemRepository.requiresSourceProductReview(record.id())) {
+            return new NormalizationApplyRuleToRecordsItem(record.id(), record.productName(), record.sku(),
+                    STATUS_SKIPPED, before, null, List.of("淘宝来源商品需在导入审核中确认，跳过关键词回填"));
+        }
         if (reviewItemRepository.existsBlockingReviewForRuleApply(record.id())) {
             return new NormalizationApplyRuleToRecordsItem(record.id(), record.productName(), record.sku(),
                     STATUS_SKIPPED, before, null, List.of("存在阻断型复核项，跳过自动回填"));

@@ -278,6 +278,7 @@ class InventoryIntegrationTest {
         var preview=json.readTree(mvc.perform(post("/api/tools/online-order-import/preview").contentType("application/json")
                 .content(json.writeValueAsBytes(Map.of("contentBase64",Base64.getEncoder().encodeToString(csv.getBytes(java.nio.charset.StandardCharsets.UTF_8)),"format","csv","owner","tester"))))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8));
+        ((com.fasterxml.jackson.databind.node.ObjectNode) preview.get("rows").get(0)).put("selected", true);
         mvc.perform(post("/api/tools/online-order-import/commit").contentType("application/json").content(json.writeValueAsBytes(preview.get("rows"))))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.savedRows.length()").value(1));
         assertThat(jdbc.queryForObject("SELECT count(*) FROM inventory_items",Integer.class)).isZero();

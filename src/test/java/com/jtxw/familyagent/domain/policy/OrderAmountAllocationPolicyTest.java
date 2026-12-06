@@ -81,6 +81,11 @@ class OrderAmountAllocationPolicyTest {
         assertThat(allocatedRecords.get(0).shippingFee()).isEqualTo(3.3D);
         assertThat(allocatedRecords.get(1).shippingFee()).isEqualTo(6.6D);
         assertThat(allocatedRecords.get(2).amountReviewRequired()).isTrue();
+        assertThat(allocatedRecords.get(2).paidAmount()).isNull();
+        assertThat(allocatedRecords.get(2).totalAmount()).isNull();
+        assertThat(allocatedRecords.get(2).shippingFee()).isNull();
+        assertThat(allocatedRecords.get(2).productAmount()).isEqualTo(0.01D);
+        assertThat(allocatedRecords.get(0).paidAmount() + allocatedRecords.get(1).paidAmount()).isEqualTo(300D);
         assertThat(allocatedRecords.get(2).amountSourceOverride())
                 .isEqualTo(OrderAmountAllocationPolicy.SOURCE_ORDER_AMOUNT_ALLOCATION_FALLBACK);
     }
@@ -115,6 +120,18 @@ class OrderAmountAllocationPolicyTest {
         assertThat(allocatedRecords)
                 .extracting(RawPurchaseRecord::amountSourceOverride)
                 .containsOnly(OrderAmountAllocationPolicy.SOURCE_ORDER_AMOUNT_ALLOCATION_FALLBACK);
+    }
+
+    @Test
+    void accumulatedCentRoundingKeepsAllSharesNonnegativeAndConservesTotal() {
+        var records = java.util.stream.IntStream.range(0, 4).mapToObj(i ->
+                record("order-rounding", "商品" + i, "100g", 1D, 0.02D, 0D, 0.02D)
+                        .withPaidAmountIncludesShipping()
+                        .withImportSource(new com.jtxw.familyagent.domain.model.ImportLineSource(i + 2, "1",
+                                "synthetic", "", "", 1D, "件", 1D, 0.02D, 0D)))
+                .toList();
+        assertThat(policy.allocate(records)).extracting(RawPurchaseRecord::paidAmount)
+                .containsExactly(0.01D, 0D, 0.01D, 0D);
     }
 
     private RawPurchaseRecord record(String orderGroupKey,

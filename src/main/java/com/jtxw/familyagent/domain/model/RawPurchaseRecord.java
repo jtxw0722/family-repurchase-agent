@@ -89,6 +89,7 @@ public class RawPurchaseRecord {
     private final boolean specReviewRequired;
     private final String specReviewReasonCode;
     private final String specReviewReasonMessage;
+    private final ImportLineSource importSource;
 
     public RawPurchaseRecord(String orderTime,
                              String platform,
@@ -196,6 +197,19 @@ public class RawPurchaseRecord {
                              boolean amountReviewRequired,
                              String amountReviewReasonCode,
                              String amountReviewReasonMessage) {
+        this(orderTime, platform, owner, orderGroupKey, productName, sku, category, subCategory, quantity, unit,
+                totalAmount, productAmount, paidAmount, shippingFee, currency, specReviewRequired, specReviewReasonCode,
+                specReviewReasonMessage, paidAmountIncludesShipping, amountSourceOverride, amountReviewRequired,
+                amountReviewReasonCode, amountReviewReasonMessage, null);
+    }
+
+    private RawPurchaseRecord(String orderTime, String platform, String owner, String orderGroupKey,
+                              String productName, String sku, String category, String subCategory, Double quantity,
+                              String unit, Double totalAmount, Double productAmount, Double paidAmount,
+                              Double shippingFee, String currency, boolean specReviewRequired, String specReviewReasonCode,
+                              String specReviewReasonMessage, boolean paidAmountIncludesShipping, String amountSourceOverride,
+                              boolean amountReviewRequired, String amountReviewReasonCode, String amountReviewReasonMessage,
+                              ImportLineSource importSource) {
         this.orderTime = orderTime;
         this.platform = platform;
         this.owner = owner;
@@ -219,6 +233,18 @@ public class RawPurchaseRecord {
         this.specReviewRequired = specReviewRequired;
         this.specReviewReasonCode = specReviewReasonCode;
         this.specReviewReasonMessage = specReviewReasonMessage;
+        this.importSource = importSource;
+    }
+
+    public RawPurchaseRecord withImportSource(ImportLineSource source) {
+        return new RawPurchaseRecord(orderTime, platform, owner, orderGroupKey, productName, sku, category,
+                subCategory, quantity, unit, totalAmount, productAmount, paidAmount, shippingFee, currency,
+                specReviewRequired, specReviewReasonCode, specReviewReasonMessage, paidAmountIncludesShipping,
+                amountSourceOverride, amountReviewRequired, amountReviewReasonCode, amountReviewReasonMessage, source);
+    }
+
+    public ImportLineSource importSource() {
+        return importSource;
     }
 
     /**
@@ -237,7 +263,7 @@ public class RawPurchaseRecord {
         return new RawPurchaseRecord(orderTime, platform, owner, orderGroupKey, productName, sku, category,
                 subCategory, quantity, unit, totalAmount, productAmount, paidAmount, shippingFee, currency,
                 specReviewRequired, specReviewReasonCode, specReviewReasonMessage, paidAmountIncludesShipping, amountSourceOverride,
-                false, null, null);
+                false, null, null, importSource);
     }
 
     /**
@@ -252,9 +278,11 @@ public class RawPurchaseRecord {
                                               String reviewReasonCode,
                                               String reviewReasonMessage) {
         return new RawPurchaseRecord(orderTime, platform, owner, orderGroupKey, productName, sku, category,
-                subCategory, quantity, unit, totalAmount, productAmount, paidAmount, shippingFee, currency,
+                subCategory, quantity, unit, null, productAmount, null, null, currency,
                 specReviewRequired, specReviewReasonCode, specReviewReasonMessage, paidAmountIncludesShipping, amountSourceOverride,
-                true, reviewReasonCode, reviewReasonMessage);
+                true, reviewReasonCode, importSource == null
+                        ? reviewReasonMessage + " 原实付字段：" + paidAmount + "，原运费字段：" + shippingFee + "。"
+                        : reviewReasonMessage, importSource);
     }
 
     /**
@@ -266,7 +294,7 @@ public class RawPurchaseRecord {
         return new RawPurchaseRecord(orderTime, platform, owner, orderGroupKey, productName, sku, category,
                 subCategory, quantity, unit, totalAmount, productAmount, paidAmount, shippingFee, currency,
                 specReviewRequired, specReviewReasonCode, specReviewReasonMessage, true, amountSourceOverride,
-                amountReviewRequired, amountReviewReasonCode, amountReviewReasonMessage);
+                amountReviewRequired, amountReviewReasonCode, amountReviewReasonMessage, importSource);
     }
 
     public String orderTime() {

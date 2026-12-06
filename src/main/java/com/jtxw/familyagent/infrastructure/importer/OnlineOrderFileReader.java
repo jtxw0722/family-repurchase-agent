@@ -22,9 +22,16 @@ public class OnlineOrderFileReader {
     private static final int MAX_COLUMNS = 100;
     /** XLSX 全部 ZIP 条目展开后的字节上限，32 MiB，避免压缩文件在工作簿加载前耗尽内存。 */
     private static final long MAX_EXPANDED_BYTES = 32L * 1024 * 1024;
-    /** 已核对的中文订单模板白名单；订单号与链接仅用于内存分摊及平台识别，不返回或保存。 */
-    private static final Set<String> HEADERS = Set.of("订单编号", "订单号", "主订单编号", "子订单编号",
-            "订单提交时间", "订单状态", "店铺名称", "商品名称", "商品链接", "型号款式", "商品数量", "商品金额", "实付金额", "运费");
+    /** 原始订单号、链接和个人信息不得返回或写入数据库。 */
+    private static final Set<String> HEADERS = businessHeaders();
+
+    private static Set<String> businessHeaders() {
+        var headers = new HashSet<>(List.of("订单编号", "订单号", "主订单编号", "子订单编号",
+                "订单提交时间", "订单状态", "店铺名称", "商品名称", "商品链接", "型号款式", "商品数量", "商品金额", "实付金额", "运费"));
+        headers.addAll(OrderImportMapper.SOURCE_PRODUCT_ID_HEADERS);
+        headers.addAll(OrderImportMapper.SOURCE_SKU_ID_HEADERS);
+        return Set.copyOf(headers);
+    }
 
     /**
      * 从字节数组读取有效业务列，支持 UTF-8/BOM 与 GB18030 CSV；XLSX 使用内存工作簿。
@@ -76,9 +83,11 @@ public class OnlineOrderFileReader {
                         for (int column = 0; column < headers.size(); column++) {
                             if (HEADERS.contains(headers.get(column))) {
                                 Cell cell = source.getCell(column);
-                                String value = cell != null && cell.getCellType() == CellType.NUMERIC && DateUtil.isCellDateFormatted(cell)
-                                        ? cell.getLocalDateTimeCellValue().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"))
-                                        : formatter.formatCellValue(cell).trim();
+                                String value = OrderImportMapper.isSourceIdentityHeader(headers.get(column))
+                                        ? ExcelPurchaseImporter.identityCellText(cell)
+                                        : cell != null && cell.getCellType() == CellType.NUMERIC && DateUtil.isCellDateFormatted(cell)
+                                            ? cell.getLocalDateTimeCellValue().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"))
+                                            : formatter.formatCellValue(cell).trim();
                                 row.put(headers.get(column), value);
                             }
                         }

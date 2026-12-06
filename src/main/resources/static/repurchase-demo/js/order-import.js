@@ -8,6 +8,28 @@ export function buildImportPayload() {
     return compact({ filePath: value.filePath, owner: optionalText(value.owner) });
 }
 
+export function importEstimateSummary(feedback) {
+    const estimates = feedback?.estimates || [];
+    const labels = {
+        READY: '已更新复购估算',
+        INSUFFICIENT: '已刷新，样本不足',
+        UNTRACKED: '尚未建立库存档案',
+        FAILED: '复购估算刷新失败，可在库存页重试'
+    };
+    return Object.entries(labels).map(([status, label]) => {
+        const products = estimates.filter(item => item.state === status).map(item =>
+            (item.normalizedName || ('商品 ' + item.normalizedProductId)) + (item.sampleLabel === '少样本' ? '（少样本）' : ''));
+        return products.length ? label + ' ' + products.length + ' 种（' + products.join('、') + '）。' : '';
+    }).join('');
+}
+
+export function importFeedbackSummary(feedback) {
+    if (!feedback) return '';
+    return '自动归一化 ' + feedback.automaticallyNormalized + ' 条，待人工确认 ' + feedback.pending
+        + ' 条，已排除 ' + feedback.excluded + ' 条，重复跳过 ' + feedback.duplicate + ' 条。'
+        + importEstimateSummary(feedback);
+}
+
 export function renderImport(data) {
     var html = '<div class="result-head"><div><h3>' + htmlEscape(data.batchId ? '导入完成' : '导入结果') + '</h3><p>' + htmlEscape(data.message || '请查看本次导入统计。') + '</p></div></div>';
     html += '<div class="metrics">';
@@ -18,13 +40,18 @@ export function renderImport(data) {
     html += metric('重复样本', formatQuantity(data.duplicateCount), '');
     html += metric('提示', data.warnings, '');
     html += '</div>';
+    const feedback = importFeedbackSummary(data.feedback);
+    if (feedback) html += '<p>' + htmlEscape(feedback) + '</p>';
     $('import-result').className = '';
     $('import-result').innerHTML = html;
 }
 
 export function onlineFieldInvalid(row, key) {
-    if (key === 'amount') return isEmptyValue(row.amount) || !Number.isFinite(Number(row.amount)) || Number(row.amount) < 0;
-    if (key === 'quantity') return isEmptyValue(row.quantity) || !Number.isFinite(Number(row.quantity)) || Number(row.quantity) <= 0;
+    if (row.reviewIntake && key === 'normalizedName') return false;
+    if (row.reviewIntake && row.normalizationStatus === 'PARSE_FAILED'
+        && ['purchaseDate', 'platform', 'productName'].includes(key)) return false;
+    if (key === 'amount') return isEmptyValue(row.amount) ? !row.amountPending : !Number.isFinite(Number(row.amount)) || Number(row.amount) < 0;
+    if (key === 'quantity') return isEmptyValue(row.quantity) ? !row.quantityPending : !Number.isFinite(Number(row.quantity)) || Number(row.quantity) <= 0;
     if (key === 'purchaseDate') return !/^\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}:\d{2})?$/.test(String(row.purchaseDate || ''));
     if (key === 'platform') return ['taobao', 'jd', 'pdd', 'douyin', 'offline', 'manual'].indexOf(row.platform) < 0;
     if (['productName', 'normalizedName', 'unit', 'owner'].indexOf(key) >= 0) return !String(row[key] || '').trim();
@@ -51,10 +78,10 @@ export function renderOnlineImport() {
     html += '<div class="actions"><button type="button" class="btn btn-secondary btn-small" id="online-import-normal">勾选正常记录</button>' +
         '<button type="button" class="btn btn-secondary btn-small" id="online-import-none">全部不选</button>' +
         '<button type="button" class="btn btn-primary" id="online-import-save">确认勾选入库</button></div>';
-    html += '<p class="helper">金额为人民币元；标准总含量已包含购买件数。红色字段请先修正；黄色为原解析核对提示，修正后可自行勾选。赠品手动保存后仍不参与价格基线。重复记录在保存前会再次检查并跳过。</p>';
+    html += '<p class="helper">待审核明细可随确认入库，取消勾选可暂不保存。金额为人民币元；标准总含量已包含购买件数。红色字段请先修正，黄色为待核对项，可勾选保留待审核。明确的非复购明细保存为排除项，可取消勾选。确认重复的记录将跳过，疑似重复的记录将进入复核。</p>';
     html += '<datalist id="online-normalized-names">' + uniqueValues(state.normalizationLibraryItems.map(function (rule) { return rule.normalizedName; }))
         .map(function (name) { return '<option value="' + htmlEscape(name) + '"></option>'; }).join('') + '</datalist>';
-    var columns = [['productName', '商品名称'], ['normalizedName', '归一化名称'], ['sku', '规格'], ['amount', '实付金额'],
+    var columns = [['productName', '商品名称'], ['normalizedName', '归一化名称'], ['sku', '规格'], ['amount', '统计金额'],
         ['quantity', '标准总含量'], ['unit', '单位'], ['platform', '平台'], ['purchaseDate', '购买时间'], ['owner', '归属人'], ['shopName', '店铺']];
     html += '<div class="table-wrap online-import-scroll"><table class="online-import-table"><thead><tr><th>勾选</th><th>原行号</th><th>状态</th>' +
         columns.map(function (column) { return '<th>' + column[1] + '</th>'; }).join('') + '<th>原解析核对提示</th></tr></thead><tbody>';
@@ -160,7 +187,11 @@ export async function previewOnlineImport() {
         var data = await postJson('/api/tools/online-order-import/preview', {contentBase64: content, format: format, owner: owner});
         content = null;
         if (revision !== state.onlineImportRevision) return;
-        state.onlineImportRows = (data.rows || []).map(function (row) { row.warnings = Array.isArray(row.warnings) ? row.warnings : []; return row; });
+        state.onlineImportRows = (data.rows || []).map(function (row) {
+            row.warnings = Array.isArray(row.warnings) ? row.warnings : [];
+            row.selected = row.selected || row.reviewIntake === true;
+            return row;
+        });
         state.onlineImportMessage = '预览尚未入库。已跳过 ' + (data.skippedRows || 0) + ' 条非成功交易或空白续行。';
     } catch (error) {
         state.onlineImportMessage = error.message || '文件解析失败，请检查文件格式。';
@@ -181,14 +212,16 @@ export async function saveOnlineImport() {
         var data = await postJson('/api/tools/online-order-import/commit', selected.map(function (row) {
             return { rowNumber: row.rowNumber, productName: row.productName, normalizedName: row.normalizedName, sku: row.sku,
                 amount: row.amount, quantity: row.quantity, unit: row.unit, platform: row.platform,
-                purchaseDate: row.purchaseDate, owner: row.owner, shopName: row.shopName, selected: true, warnings: [] };
+                purchaseDate: row.purchaseDate, owner: row.owner, shopName: row.shopName, selected: true, warnings: [], importToken: row.importToken };
         }));
         var saved = data.savedRows || [], duplicates = data.duplicateRows || [];
         state.onlineImportRows = state.onlineImportRows.filter(function (row) { return saved.indexOf(row.rowNumber) < 0; });
         state.onlineImportRows.forEach(function (row) {
             if (duplicates.indexOf(row.rowNumber) >= 0) { row.selected = false; row.warnings = ['保存前查重发现重复，本次未重复入库']; }
         });
-        state.onlineImportMessage = '已保存 ' + saved.length + ' 条，查重跳过 ' + duplicates.length + ' 条。剩余未保存的记录仍可修改。';
+        state.onlineImportMessage = '已保存 ' + saved.length + ' 条。' + (importFeedbackSummary(data.feedback)
+            || '查重跳过 ' + duplicates.length + ' 条。');
+        $('load-import-reviews')?.click?.();
     } catch (error) { state.onlineImportMessage = error.message || '保存结果未确认，请核对购买记录后重试，系统会再次查重。'; }
     finally { setOnlineImportBusy(false); renderOnlineImport(); }
 }

@@ -186,10 +186,9 @@ class NormalizationLearningIntegrationTest {
         OrderImportMapper orderImportMapper = new OrderImportMapper(
                 productSpecParser, productRuleMatcher, new OwnerNormalizer());
         ImportApplicationService importService = new ImportApplicationService(
-                databaseInitializer,
                 new CsvPurchaseImporter(orderImportMapper),
                 new ExcelPurchaseImporter(orderImportMapper),
-                new DuplicateDetectionPolicy(),
+                new com.jtxw.familyagent.infrastructure.persistence.OrderImportProvenance(jdbcTemplate, ""),
                 new PaymentAdjustmentPolicy(),
                 new OwnerNormalizer(),
                 new PurchaseTimeNormalizer(),
@@ -198,7 +197,8 @@ class NormalizationLearningIntegrationTest {
                 new UnitPriceCalculator(),
                 importBatchRepository,
                 purchaseRecordRepository,
-                reviewItemRepository
+                reviewItemRepository,
+                new org.springframework.jdbc.datasource.DataSourceTransactionManager(dataSource)
         );
         RecordPurchaseApplicationService recordService = new RecordPurchaseApplicationService(
                 databaseInitializer,

@@ -51,7 +51,7 @@ public class OrderAmountAllocationPolicy {
      * 非复购或非正常商品关键词，命中时不参与订单金额分摊基数。
      */
     private static final List<String> INEFFECTIVE_LINE_KEYWORDS = List.of(
-            "赠品", "定金", "尾款", "补差价", "差价", "邮费补拍", "邮费", "虚拟权益",
+            "赠品", "补差价", "差价", "邮费补拍", "邮费", "虚拟权益",
             "礼品卡", "卡密", "充值", "会员权益", "话费", "流量"
     );
 
@@ -87,7 +87,8 @@ public class OrderAmountAllocationPolicy {
         Map<String, List<IndexedRecord>> recordsByOrderGroup = new LinkedHashMap<>();
         for (int index = 0; index < rawRecords.size(); index++) {
             RawPurchaseRecord record = rawRecords.get(index);
-            String orderGroupKey = record.orderGroupKey();
+            String orderGroupKey = record.importSource() != null && !record.importSource().orderGroup().isBlank()
+                    ? "source:" + record.importSource().orderGroup() : record.orderGroupKey();
             if (orderGroupKey == null || orderGroupKey.isBlank()) {
                 orderGroupKey = MISSING_GROUP_PREFIX + index;
             }
@@ -104,16 +105,28 @@ public class OrderAmountAllocationPolicy {
      * @return 分摊后的原始记录
      */
     private List<RawPurchaseRecord> allocateGroup(List<RawPurchaseRecord> orderGroup) {
+        if (orderGroup.stream().anyMatch(row -> "ORDER_IMPORT_PARSE_ERROR".equals(row.amountReviewReasonCode()))) {
+            return orderGroup.stream().map(row -> "ORDER_IMPORT_PARSE_ERROR".equals(row.amountReviewReasonCode()) ? row
+                    : row.withAmountReview(SOURCE_ORDER_AMOUNT_ALLOCATION_FALLBACK, REASON_ORDER_AMOUNT_ALLOCATION,
+                            "同组存在解析失败明细，无法确认行级实付。")).toList();
+        }
         if (!shouldAllocate(orderGroup)) {
             return orderGroup;
         }
         List<RawPurchaseRecord> effectiveRecords = orderGroup.stream()
                 .filter(this::isEffectiveLine)
                 .toList();
+        if (effectiveRecords.stream().filter(record -> record.importSource() != null)
+                .map(this::combinedLineText).anyMatch(text -> text.contains("定金") || text.contains("尾款"))) {
+            return orderGroup.stream().map(record -> record.withAmountReview(
+                    SOURCE_ORDER_AMOUNT_ALLOCATION_FALLBACK, REASON_ORDER_AMOUNT_ALLOCATION,
+                    "同组含定金或尾款文案，计入分摊的实物明细和行级实付需人工复核。")).toList();
+        }
         BigDecimal effectiveAmountSum = effectiveRecords.stream()
                 .map(record -> money(record.productAmount()))
                 .reduce(ZERO_AMOUNT, BigDecimal::add);
-        if (effectiveAmountSum.compareTo(ZERO_AMOUNT) <= 0) {
+        if (effectiveAmountSum.signum() <= 0 || firstAmount(orderGroup, AmountField.PAID_AMOUNT) == null
+                || orderGroup.stream().anyMatch(record -> record.importSource() != null && record.productAmount() == null)) {
             return markFallbackReview(orderGroup);
         }
 
@@ -122,20 +135,17 @@ public class OrderAmountAllocationPolicy {
         BigDecimal allocatedPaidSum = ZERO_AMOUNT;
         BigDecimal allocatedShippingSum = ZERO_AMOUNT;
         List<RawPurchaseRecord> allocatedRecords = new ArrayList<>();
-        int effectiveIndex = 0;
+        BigDecimal cumulativeWeight = ZERO_AMOUNT;
         for (RawPurchaseRecord record : orderGroup) {
             if (!isEffectiveLine(record)) {
                 allocatedRecords.add(record.withAmountReview(SOURCE_ORDER_AMOUNT_ALLOCATION_FALLBACK,
                         REASON_ORDER_AMOUNT_ALLOCATION,
-                        "订单级金额分摊时该商品行被识别为赠品、定金、邮费补拍或虚拟权益等非有效商品，已保留原始金额等待人工复核。"));
+                        "该行未参与订单级金额分摊，行级实付未确定，需人工复核。"));
                 continue;
             }
-            boolean lastEffectiveRecord = effectiveIndex == effectiveRecords.size() - 1;
-            BigDecimal productAmount = money(record.productAmount());
-            BigDecimal allocatedPaid = allocateMoney(orderPaidAmount, productAmount, effectiveAmountSum,
-                    allocatedPaidSum, lastEffectiveRecord);
-            BigDecimal allocatedShipping = allocateMoney(orderShippingFee, productAmount, effectiveAmountSum,
-                    allocatedShippingSum, lastEffectiveRecord);
+            cumulativeWeight = cumulativeWeight.add(money(record.productAmount()));
+            BigDecimal allocatedPaid = allocateMoney(orderPaidAmount, cumulativeWeight, effectiveAmountSum, allocatedPaidSum);
+            BigDecimal allocatedShipping = allocateMoney(orderShippingFee, cumulativeWeight, effectiveAmountSum, allocatedShippingSum);
             allocatedPaidSum = allocatedPaidSum.add(allocatedPaid);
             allocatedShippingSum = allocatedShippingSum.add(allocatedShipping);
             BigDecimal totalAmount = record.paidAmountIncludesShipping()
@@ -143,7 +153,6 @@ public class OrderAmountAllocationPolicy {
                     : allocatedPaid.add(allocatedShipping).setScale(MONEY_SCALE, RoundingMode.HALF_UP);
             allocatedRecords.add(record.withAllocatedAmount(totalAmount.doubleValue(), allocatedPaid.doubleValue(),
                     allocatedShipping.doubleValue(), SOURCE_ALLOCATED_ORDER_AMOUNT));
-            effectiveIndex++;
         }
         return allocatedRecords;
     }
@@ -156,11 +165,14 @@ public class OrderAmountAllocationPolicy {
      */
     private boolean shouldAllocate(List<RawPurchaseRecord> orderGroup) {
         if (orderGroup.size() > 1) {
-            return hasReusedOrderLevelAmount(orderGroup, AmountField.PAID_AMOUNT)
+            return orderGroup.get(0).importSource() != null || hasReusedOrderLevelAmount(orderGroup, AmountField.PAID_AMOUNT)
                     || hasReusedOrderLevelAmount(orderGroup, AmountField.SHIPPING_FEE)
                     || hasReusedOrderLevelAmount(orderGroup, AmountField.TOTAL_AMOUNT);
         }
         RawPurchaseRecord record = orderGroup.get(0);
+        if (record.importSource() != null) {
+            return false;
+        }
         BigDecimal totalAmount = money(record.totalAmount());
         BigDecimal paidWithShipping = money(record.paidAmount()).add(money(record.shippingFee()));
         return totalAmount.compareTo(paidWithShipping) != 0 && money(record.productAmount()).compareTo(ZERO_AMOUNT) > 0;
@@ -231,6 +243,7 @@ public class OrderAmountAllocationPolicy {
                 && (lineText.contains("新会员") || lineText.contains("新会礼"))) {
             return false;
         }
+        if (record.importSource() == null && (lineText.contains("定金") || lineText.contains("尾款"))) return false;
         return INEFFECTIVE_LINE_KEYWORDS.stream().noneMatch(lineText::contains);
     }
 
@@ -244,30 +257,24 @@ public class OrderAmountAllocationPolicy {
         return orderGroup.stream()
                 .map(record -> record.withAmountReview(SOURCE_ORDER_AMOUNT_ALLOCATION_FALLBACK,
                         REASON_ORDER_AMOUNT_ALLOCATION,
-                        "订单级金额分摊失败：同一订单内有效商品金额合计小于等于 0，已保留原始金额并等待人工复核。"))
+                        "缺少可靠的订单级实付或商品行金额，未生成行级实付，需人工复核。"))
                 .toList();
     }
 
     /**
-     * 按商品金额占比分摊金额，最后一条有效商品行吸收舍入差额。
+     * 按累计商品金额占比取整到分，再减去已分摊金额。最后累计值等于订单金额。
      *
      * @param orderAmount          订单级金额
-     * @param productAmount        当前商品行金额
+     * @param cumulativeWeight     截至当前行的分摊基数
      * @param effectiveAmountSum   有效商品金额合计
      * @param allocatedAmountSum   当前订单组此前已分摊金额合计
-     * @param lastEffectiveRecord  是否为最后一条有效商品行
      * @return 当前商品行分摊金额，单位为元
      */
-    private BigDecimal allocateMoney(BigDecimal orderAmount,
-                                     BigDecimal productAmount,
-                                     BigDecimal effectiveAmountSum,
-                                     BigDecimal allocatedAmountSum,
-                                     boolean lastEffectiveRecord) {
-        if (lastEffectiveRecord) {
-            return orderAmount.subtract(allocatedAmountSum).setScale(MONEY_SCALE, RoundingMode.HALF_UP);
-        }
-        return orderAmount.multiply(productAmount)
-                .divide(effectiveAmountSum, MONEY_SCALE, RoundingMode.HALF_UP);
+    private BigDecimal allocateMoney(BigDecimal orderAmount, BigDecimal cumulativeWeight,
+                                     BigDecimal effectiveAmountSum, BigDecimal allocatedAmountSum) {
+        return orderAmount.multiply(cumulativeWeight)
+                .divide(effectiveAmountSum, MONEY_SCALE, RoundingMode.HALF_UP)
+                .subtract(allocatedAmountSum);
     }
 
     /**

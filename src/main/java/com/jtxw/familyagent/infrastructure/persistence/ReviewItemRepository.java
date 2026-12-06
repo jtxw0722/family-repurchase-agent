@@ -21,6 +21,7 @@ import java.util.Optional;
  */
 @Repository
 public class ReviewItemRepository {
+    public static final String IMPORT_AUTOMATIC_EXCLUSION = "IMPORT_AUTOMATIC_EXCLUSION";
     /**
      * 规则回填可以自动解决的商品归一化复核原因。
      */
@@ -36,7 +37,9 @@ public class ReviewItemRepository {
             "ZERO_PAYMENT",
             "PAYMENT_ADJUSTMENT",
             "PRICE_OUT_OF_BASELINE_RANGE",
-            "UNIT_MISMATCH_UNPARSED"
+            "UNIT_MISMATCH_UNPARSED",
+            "ORDER_PAYMENT_STAGE_REVIEW",
+            IMPORT_AUTOMATIC_EXCLUSION
     );
 
     private final JdbcTemplate jdbcTemplate;
@@ -252,6 +255,146 @@ public class ReviewItemRepository {
      *
      * @return pending 状态复核项数量
      */
+    public record ConfirmedImportAlias(String owner, String platform, String title, String sku, String ruleCode,
+                                       String sourceIdentityKey) { }
+
+    public List<ConfirmedImportAlias> confirmedImportAliases(String marker, String legacyMarker) {
+        return jdbcTemplate.query("""
+                SELECT DISTINCT p.owner,p.platform,coalesce(s.source_product_name,p.product_name) AS product_name,
+                    coalesce(s.source_sku,p.sku) AS sku,p.normalization_rule,
+                    CASE WHEN v.review_note=(? || ':' || p.normalization_rule) THEN s.source_identity_key END AS identity_key
+                FROM review_items v JOIN purchase_records p ON p.id=v.record_id
+                LEFT JOIN order_import_sources s ON s.purchase_id=p.id
+                JOIN normalization_rules r ON r.rule_code=p.normalization_rule AND r.enabled=1
+                WHERE v.status='resolved' AND v.review_decision='confirm_normalization'
+                  AND v.review_note IN ((? || ':' || p.normalization_rule), (? || ':' || p.normalization_rule))
+                  AND p.decision='include'
+                """, (rs, n) -> new ConfirmedImportAlias(rs.getString("owner"), rs.getString("platform"),
+                rs.getString("product_name"), rs.getString("sku"), rs.getString("normalization_rule"),
+                rs.getString("identity_key")), marker, marker, legacyMarker);
+    }
+
+    public record ImportReviewRow(long id, Long batchId, String sourceBatch, Integer sourceRow, String owner,
+                                  String platform, String title, String sku, Double pieces, Double quantity,
+                                  String unit, Double amount, String purchaseDate, String ruleCode, String decision, String normalizedName,
+                                  String pendingReasons, boolean blockedByExcludedIssue, int historicalPurchases,
+                                  @com.fasterxml.jackson.annotation.JsonIgnore String sourceIdentityKey,
+                                  Double sourceProductAmount, Double sourceOrderPaid, String sourcePurchaseDate, String exclusionMode,
+                                  String exclusionReason, boolean reopened) { }
+
+    public List<ImportReviewRow> importReviewRows(boolean includeResolved) {
+        return jdbcTemplate.query("""
+                SELECT p.id,p.batch_id,substr(s.file_key,1,12) AS source_batch,s.source_row,p.owner,p.platform,
+                       coalesce(s.source_product_name,p.product_name) AS title,coalesce(s.source_sku,p.sku) AS sku,
+                       s.purchase_count,p.quantity,p.unit,p.total_amount,p.order_time,p.normalization_rule,p.decision,p.normalized_name,
+                       s.source_identity_key,s.source_product_amount,a.order_paid AS source_order_paid,
+                       coalesce(s.source_order_time,p.order_time) AS source_purchase_date,
+                       max(CASE WHEN v.status='pending' AND v.review_decision='reopened' THEN 1 ELSE 0 END) AS reopened,
+                       CASE WHEN p.decision='exclude' THEN
+                           CASE WHEN max(CASE WHEN v.status='resolved' AND v.review_decision IN ('exclude','reject_normalization')
+                                              THEN 1 ELSE 0 END)=1 THEN 'manual'
+                                WHEN p.normalization_rule='import_non_repurchase' THEN 'automatic'
+                                ELSE 'manual' END
+                       END AS exclusion_mode,
+                       coalesce(group_concat(DISTINCT CASE WHEN v.status='resolved' AND v.review_decision IN ('exclude','reject_normalization')
+                                   THEN v.reason_message END),
+                                max(CASE WHEN v.status='resolved' AND v.reason_code='IMPORT_AUTOMATIC_EXCLUSION' THEN v.reason_message END),
+                                CASE WHEN p.normalization_rule='import_non_repurchase' THEN '历史自动排除，导入时未记录具体原因' END,
+                                '人工审核排除') AS exclusion_reason,
+                       group_concat(DISTINCT CASE WHEN v.status='pending' THEN v.reason_code END) AS pending_reasons,
+                       max(CASE WHEN v.review_decision='exclude'
+                            AND v.reason_code NOT IN ('PRODUCT_NAME_NORMALIZATION_REVIEW','QUANTITY_UNIT_PARSE_REVIEW','IMPORT_AUTOMATIC_EXCLUSION')
+                            THEN 1 ELSE 0 END) AS blocked_by_excluded_issue,
+                       (SELECT count(*) FROM purchase_records h LEFT JOIN order_import_sources hs ON hs.purchase_id=h.id
+                        WHERE h.owner IS p.owner AND h.platform IS p.platform AND h.is_duplicate=0
+                          AND (h.id=p.id OR (s.source_identity_key LIKE '%:%' AND hs.source_identity_key=s.source_identity_key))) AS history
+                FROM purchase_records p LEFT JOIN review_items v ON v.record_id=p.id
+                LEFT JOIN order_import_sources s ON s.purchase_id=p.id
+                LEFT JOIN order_import_amounts a ON a.file_key=s.file_key AND a.source_group=s.source_group
+                WHERE (s.purchase_id IS NOT NULL OR p.source_file='online-import')
+                  AND (v.id IS NOT NULL OR p.normalization_rule='import_non_repurchase'
+                       OR (s.source_group IS NOT NULL AND p.decision='include'))
+                GROUP BY p.id
+                HAVING ? OR sum(CASE WHEN v.status='pending' THEN 1 ELSE 0 END)>0 ORDER BY p.id DESC
+                """, (rs, n) -> new ImportReviewRow(rs.getLong("id"), nullableLong(rs, "batch_id"),
+                rs.getString("source_batch"), nullableInteger(rs, "source_row"), rs.getString("owner"),
+                rs.getString("platform"), rs.getString("title"), rs.getString("sku"), nullableDouble(rs, "purchase_count"),
+                nullableDouble(rs, "quantity"), rs.getString("unit"), nullableDouble(rs, "total_amount"),
+                rs.getString("order_time"), rs.getString("normalization_rule"), rs.getString("decision"),
+                rs.getString("normalized_name"), rs.getString("pending_reasons"), rs.getBoolean("blocked_by_excluded_issue"),
+                rs.getInt("history"), rs.getString("source_identity_key"), nullableDouble(rs, "source_product_amount"),
+                nullableDouble(rs, "source_order_paid"), rs.getString("source_purchase_date"), rs.getString("exclusion_mode"), rs.getString("exclusion_reason"),
+                rs.getBoolean("reopened")), includeResolved);
+    }
+
+    public boolean requiresSourceProductReview(long recordId) {
+        Integer count = jdbcTemplate.queryForObject("""
+                SELECT count(*) FROM purchase_records p
+                JOIN order_import_sources s ON s.purchase_id=p.id
+                WHERE p.id=? AND s.source_group IS NOT NULL AND p.platform IN ('taobao','unknown')
+                """, Integer.class, recordId);
+        return count != null && count > 0;
+    }
+
+    public void recordAutomaticImportExclusion(long recordId, String reason) {
+        String now = ClockUtils.nowText();
+        jdbcTemplate.update("""
+                INSERT INTO review_items(record_id,reason_code,reason_message,status,review_decision,created_at,resolved_at)
+                VALUES (?, ?, ?, 'resolved', 'auto_exclude', ?, ?)
+                """, recordId, IMPORT_AUTOMATIC_EXCLUSION, reason, now, now);
+        jdbcTemplate.update("""
+                UPDATE review_items SET status='resolved',review_decision='auto_exclude',resolved_at=?
+                WHERE record_id=? AND status='pending'
+                """, now, recordId);
+    }
+
+    public void reopenImported(long recordId, String reason) {
+        String now = ClockUtils.nowText();
+        jdbcTemplate.update("""
+                UPDATE review_items SET status='pending',review_decision='reopened',resolved_at=NULL
+                WHERE record_id=? AND status='resolved'
+                  AND (review_decision IN ('exclude','reject_normalization','auto_exclude') OR
+                       reason_code IN ('PRODUCT_NAME_NORMALIZATION_REVIEW','QUANTITY_UNIT_PARSE_REVIEW','IMPORT_AUTOMATIC_EXCLUSION'))
+                """, recordId);
+        // Old automatic exclusions have no review item. Risk-only exclusions also need a final product confirmation.
+        jdbcTemplate.update("""
+                INSERT INTO review_items(record_id,reason_code,reason_message,status,review_decision,created_at)
+                SELECT ?, 'PRODUCT_NAME_NORMALIZATION_REVIEW', ?, 'pending', 'reopened', ?
+                WHERE NOT EXISTS (SELECT 1 FROM review_items WHERE record_id=? AND status='pending'
+                                  AND reason_code IN ('PRODUCT_NAME_NORMALIZATION_REVIEW','IMPORT_AUTOMATIC_EXCLUSION'))
+                """, recordId, reason, now, recordId);
+    }
+
+    public void createImportReviewIfMissing(long recordId, String reasonCode, String reasonMessage) {
+        jdbcTemplate.update("""
+                INSERT INTO review_items(record_id,reason_code,reason_message,status,review_decision,created_at)
+                SELECT ?,?,?,'pending','reopened',?
+                WHERE NOT EXISTS (SELECT 1 FROM review_items WHERE record_id=? AND reason_code=?)
+                """, recordId, reasonCode, reasonMessage, ClockUtils.nowText(), recordId, reasonCode);
+    }
+
+    public boolean requiresFinalImportConfirmation(long recordId) {
+        Integer count = jdbcTemplate.queryForObject("""
+                SELECT count(*) FROM review_items v
+                JOIN purchase_records p ON p.id=v.record_id
+                LEFT JOIN order_import_sources s ON s.purchase_id=p.id
+                WHERE v.record_id=? AND v.status='pending' AND (
+                    v.reason_code='IMPORT_AUTOMATIC_EXCLUSION'
+                    OR (v.reason_code='PRODUCT_NAME_NORMALIZATION_REVIEW' AND
+                        (v.review_decision='reopened' OR (s.source_group IS NOT NULL AND p.platform IN ('taobao','unknown')))))
+                """, Integer.class, recordId);
+        return count != null && count > 0;
+    }
+
+    public int resolveImported(long recordId, boolean exclude, String note) {
+        return jdbcTemplate.update("""
+                UPDATE review_items SET status='resolved',review_decision=?,review_note=?,resolved_at=?
+                WHERE record_id=?
+                  AND ((? AND status='pending') OR reason_code IN (
+                      'PRODUCT_NAME_NORMALIZATION_REVIEW','QUANTITY_UNIT_PARSE_REVIEW','IMPORT_AUTOMATIC_EXCLUSION'))
+                """, exclude ? "exclude" : "confirm_normalization", note, ClockUtils.nowText(), recordId, exclude);
+    }
+
     public int countPending() {
         Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM review_items WHERE status='pending'", Integer.class);
         return count == null ? 0 : count;
@@ -391,6 +534,11 @@ public class ReviewItemRepository {
 
     private Long nullableLong(ResultSet rs, String columnName) throws SQLException {
         long value = rs.getLong(columnName);
+        return rs.wasNull() ? null : value;
+    }
+
+    private Integer nullableInteger(ResultSet rs, String columnName) throws SQLException {
+        int value = rs.getInt(columnName);
         return rs.wasNull() ? null : value;
     }
 

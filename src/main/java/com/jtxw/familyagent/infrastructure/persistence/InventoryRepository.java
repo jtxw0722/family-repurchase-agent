@@ -22,6 +22,20 @@ public class InventoryRepository {
         return jdbc.queryForList("SELECT id, normalized_name, standard_unit, unit_family FROM normalization_rules WHERE enabled=1 ORDER BY normalized_name");
     }
 
+    public List<ImportTarget> importTargets() {
+        return jdbc.query("""
+                SELECT r.id,r.rule_code,r.normalized_name,i.id AS inventory_id
+                FROM normalization_rules r LEFT JOIN inventory_items i ON i.normalized_product_id=r.id
+                WHERE r.enabled=1 ORDER BY r.id
+                """, (rs, row) -> {
+            long inventoryId = rs.getLong("inventory_id");
+            Long trackedId = rs.wasNull() ? null : inventoryId;
+            return new ImportTarget(rs.getLong("id"), rs.getString("rule_code"), rs.getString("normalized_name"), trackedId);
+        });
+    }
+
+    public record ImportTarget(long productId, String ruleCode, String name, Long inventoryId) { }
+
     /**
      * 查询已启用的归一化商品，标准单位作为创建库存的计量依据。
      * @param productId 归一化规则ID

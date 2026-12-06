@@ -58,7 +58,15 @@ public class CsvPurchaseImporter {
      * @return 原始订单记录列表
      */
     public List<RawPurchaseRecord> importFile(Path file, String ownerOverride) {
-        try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8);
+        try (var input = Files.newInputStream(file)) {
+            return importFile(file, ownerOverride, input);
+        } catch (IOException e) {
+            throw new IllegalStateException("导入 CSV 文件失败", e);
+        }
+    }
+
+    public List<RawPurchaseRecord> importFile(Path file, String ownerOverride, java.io.InputStream input) {
+        try (Reader reader = new java.io.InputStreamReader(input, StandardCharsets.UTF_8);
              CSVParser parser = CSVFormat.DEFAULT.builder()
                      .setHeader()
                      .setSkipHeaderRecord(true)
@@ -68,7 +76,9 @@ public class CsvPurchaseImporter {
             OrderImportMapper.ImportSchema schema = orderImportMapper.detectSchema(parser.getHeaderMap().keySet());
             List<Map<String, String>> valueRows = new ArrayList<>();
             for (CSVRecord record : parser) {
-                valueRows.add(toValueMap(record, parser.getHeaderMap()));
+                Map<String, String> values = toValueMap(record, parser.getHeaderMap());
+                values.put("_row", Long.toString(record.getRecordNumber() + 1));
+                valueRows.add(values);
             }
             if (OrderImportMapper.ImportSchema.CHINESE_ORDER_EXPORT.equals(schema)) {
                 valueRows = chineseOrderExportRowNormalizer.normalize(valueRows);

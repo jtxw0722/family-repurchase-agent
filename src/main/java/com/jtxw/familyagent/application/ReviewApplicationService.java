@@ -167,11 +167,16 @@ public class ReviewApplicationService {
             throw new IllegalStateException("复核记录没有关联订单记录：" + command.reviewId());
         }
 
-        String decision = ACTION_INCLUDE.equals(normalizedAction) ? ACTION_INCLUDE : ACTION_EXCLUDE;
+        if (ReviewItemRepository.IMPORT_AUTOMATIC_EXCLUSION.equals(reviewItem.reasonCode())) {
+            throw new IllegalArgumentException("请在导入审核中重新确认或排除该商品");
+        }
+        boolean include = ACTION_INCLUDE.equals(normalizedAction);
+        boolean pendingProduct = include && reviewItemRepository.requiresFinalImportConfirmation(reviewItem.recordId());
+        String decision = include && !pendingProduct ? ACTION_INCLUDE : ACTION_EXCLUDE;
         int updatedRecordCount;
         if (REVIEW_REASON_DUPLICATE_ORDER.equals(reviewItem.reasonCode())) {
             // 重复订单被人工确认为 include 时，需要恢复去重状态，避免继续被统计查询过滤
-            boolean duplicate = ACTION_EXCLUDE.equals(decision);
+            boolean duplicate = !include;
             updatedRecordCount = purchaseRecordRepository.updateDecisionAndDedupe(reviewItem.recordId(), decision,
                     duplicate, duplicate ? DEDUPE_STATUS_DUPLICATE : DEDUPE_STATUS_UNIQUE);
         } else {
@@ -186,7 +191,8 @@ public class ReviewApplicationService {
         }
 
         return new ReviewApplyResult(command.reviewId(), reviewItem.recordId(), normalizedAction, decision,
-                REVIEW_STATUS_RESOLVED, "复核已应用，订单统计决策更新为：" + decision);
+                REVIEW_STATUS_RESOLVED, pendingProduct ? "风险项已确认，请在导入审核中确认标准商品。"
+                        : "复核已应用，订单统计决策更新为：" + decision);
     }
 
     /**
@@ -206,6 +212,9 @@ public class ReviewApplicationService {
                                                   String note) {
         databaseInitializer.initialize();
         ReviewContext context = loadNormalizationReviewContext(reviewId);
+        if (reviewItemRepository.requiresFinalImportConfirmation(context.record().id())) {
+            throw new IllegalArgumentException("请在导入审核中确认来源商品与标准商品");
+        }
         String finalNormalizedName = requireText(normalizedName, "normalizedName 不能为空");
         String finalTargetUnit = requireText(targetUnit, "targetUnit 不能为空");
         if (includeInBaseline) {

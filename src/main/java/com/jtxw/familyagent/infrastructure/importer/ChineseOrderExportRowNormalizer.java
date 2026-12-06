@@ -50,6 +50,7 @@ public class ChineseOrderExportRowNormalizer {
      * 中文订单模板字段：商品链接。
      */
     private static final String HEADER_PRODUCT_LINK = "商品链接";
+    static final String ORIGINAL_PRODUCT_LINK = "_source_product_link";
     /**
      * 中文订单模板字段：型号款式。
      */
@@ -81,7 +82,6 @@ public class ChineseOrderExportRowNormalizer {
             HEADER_ORDER_ID,
             HEADER_ORDER_NO,
             HEADER_MAIN_ORDER_ID,
-            HEADER_SUB_ORDER_ID,
             HEADER_ORDER_TIME,
             HEADER_ORDER_STATUS,
             HEADER_SHOP_NAME,
@@ -102,8 +102,9 @@ public class ChineseOrderExportRowNormalizer {
     public List<Map<String, String>> normalize(List<Map<String, String>> rows) {
         List<Map<String, String>> normalizedRows = new ArrayList<>();
         OrderContext currentContext = null;
+        int orderPosition = 0;
         for (Map<String, String> row : rows) {
-            if (isBlankRow(row) || !hasProductLine(row)) {
+            if (isBlankRow(row)) {
                 continue;
             }
             if (isMainOrderRow(row)) {
@@ -112,14 +113,11 @@ public class ChineseOrderExportRowNormalizer {
                     currentContext = null;
                     continue;
                 }
-                currentContext = OrderContext.from(row);
-                normalizedRows.add(copy(row));
-                continue;
+                currentContext = OrderContext.from(row, ++orderPosition);
             }
-            if (currentContext == null) {
-                continue;
+            if (currentContext != null && hasProductLine(row)) {
+                normalizedRows.add(currentContext.applyTo(row));
             }
-            normalizedRows.add(currentContext.applyTo(row));
         }
         return normalizedRows;
     }
@@ -157,7 +155,6 @@ public class ChineseOrderExportRowNormalizer {
         return !value(row, HEADER_ORDER_ID).isBlank()
                 || !value(row, HEADER_ORDER_NO).isBlank()
                 || !value(row, HEADER_MAIN_ORDER_ID).isBlank()
-                || !value(row, HEADER_SUB_ORDER_ID).isBlank()
                 || !value(row, HEADER_ORDER_TIME).isBlank()
                 || !value(row, HEADER_ORDER_STATUS).isBlank()
                 || !value(row, HEADER_SHOP_NAME).isBlank()
@@ -178,16 +175,6 @@ public class ChineseOrderExportRowNormalizer {
     }
 
     /**
-     * 复制字段行，避免修改调用方持有的原始 Map。
-     *
-     * @param row 原始字段行
-     * @return 字段行副本
-     */
-    private Map<String, String> copy(Map<String, String> row) {
-        return new LinkedHashMap<>(row);
-    }
-
-    /**
      * 中文订单导出主行上下文。
      *
      * @param values 主行订单上下文字段
@@ -199,11 +186,12 @@ public class ChineseOrderExportRowNormalizer {
          * @param row 主行字段
          * @return 订单上下文
          */
-        private static OrderContext from(Map<String, String> row) {
+        private static OrderContext from(Map<String, String> row, int orderPosition) {
             Map<String, String> contextValues = new LinkedHashMap<>();
             for (String header : ORDER_CONTEXT_HEADERS) {
                 contextValues.put(header, row.getOrDefault(header, ""));
             }
+            contextValues.put("_order_group", Integer.toString(orderPosition));
             return new OrderContext(contextValues);
         }
 
@@ -215,8 +203,11 @@ public class ChineseOrderExportRowNormalizer {
          */
         private Map<String, String> applyTo(Map<String, String> row) {
             Map<String, String> normalized = new LinkedHashMap<>(row);
+            normalized.put(ORIGINAL_PRODUCT_LINK, row.getOrDefault(HEADER_PRODUCT_LINK, ""));
             for (Map.Entry<String, String> entry : values.entrySet()) {
-                normalized.put(entry.getKey(), entry.getValue());
+                if (!HEADER_PRODUCT_LINK.equals(entry.getKey()) || normalized.getOrDefault(HEADER_PRODUCT_LINK, "").isBlank()) {
+                    normalized.put(entry.getKey(), entry.getValue());
+                }
             }
             return normalized;
         }

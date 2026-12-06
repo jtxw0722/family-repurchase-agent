@@ -123,3 +123,41 @@ CREATE INDEX IF NOT EXISTS idx_review_status ON review_items(status);
 CREATE INDEX IF NOT EXISTS idx_normalization_llm_tasks_status ON normalization_llm_tasks(status);
 CREATE INDEX IF NOT EXISTS idx_normalization_llm_tasks_type ON normalization_llm_tasks(task_type);
 CREATE INDEX IF NOT EXISTS idx_normalization_rule_keywords_rule_type ON normalization_rule_keywords(rule_id, match_type);
+
+-- Provenance for new imports. Existing purchase records need no backfill.
+CREATE TABLE IF NOT EXISTS order_import_files (
+    file_key TEXT PRIMARY KEY,
+    batch_id INTEGER NOT NULL REFERENCES raw_import_batches(id)
+);
+
+CREATE TABLE IF NOT EXISTS order_import_amounts (
+    file_key TEXT NOT NULL,
+    source_group TEXT NOT NULL,
+    order_paid REAL,
+    order_shipping REAL,
+    PRIMARY KEY (file_key, source_group)
+);
+
+CREATE TABLE IF NOT EXISTS order_import_sources (
+    purchase_id INTEGER PRIMARY KEY REFERENCES purchase_records(id),
+    file_key TEXT NOT NULL,
+    source_row INTEGER NOT NULL,
+    source_group TEXT,
+    order_key TEXT,
+    line_key TEXT,
+    reliable INTEGER NOT NULL,
+    occurrences INTEGER NOT NULL,
+    source_product_amount REAL,
+    purchase_count REAL,
+    purchase_unit TEXT,
+    source_sku TEXT,
+    source_product_name TEXT,
+    source_identity_key TEXT,
+    source_order_time TEXT,
+    parsed_amount_source TEXT,
+    single_spec_quantity REAL,
+    single_spec_unit TEXT,
+    UNIQUE (file_key, source_row)
+);
+
+CREATE INDEX IF NOT EXISTS idx_order_import_source_line ON order_import_sources(line_key);

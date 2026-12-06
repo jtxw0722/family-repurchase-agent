@@ -30,6 +30,8 @@ server:
 
 family-agent:
   reports-dir: ./reports
+  order-import:
+    hmac-key: ${FAMILY_AGENT_ORDER_IMPORT_HMAC_KEY:}
   mcp:
     import-allowed-dirs: ${FAMILY_AGENT_IMPORT_ALLOWED_DIRS:}
   assistant:

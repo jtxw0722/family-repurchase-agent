@@ -1,12 +1,16 @@
 package com.jtxw.familyagent.application;
 
+import com.jtxw.familyagent.domain.model.ImportFeedback.EstimateUpdate;
+import com.jtxw.familyagent.domain.model.ImportFeedback.State;
 import com.jtxw.familyagent.domain.model.InventoryLookupResult;
 import com.jtxw.familyagent.domain.model.ReplenishmentOverviewItem;
 import com.jtxw.familyagent.domain.policy.InventoryPolicy;
 import com.jtxw.familyagent.domain.policy.InventoryPolicy.Purchase;
 import com.jtxw.familyagent.infrastructure.persistence.InventoryRepository;
+import com.jtxw.familyagent.infrastructure.persistence.InventoryRepository.ImportTarget;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import java.math.*;
 import java.time.*;
@@ -169,6 +173,38 @@ public class InventoryApplicationService {
         return result;
     }
 
+    @Transactional(propagation = Propagation.REQUIRES_NEW, readOnly = true)
+    public List<ImportTarget> importTargets(Set<ImportedPurchaseRefresh.Product> products) {
+        List<ImportTarget> catalog = repository.importTargets();
+        Map<String, ImportTarget> byCode = new HashMap<>();
+        Map<String, List<ImportTarget>> byName = new HashMap<>();
+        for (var target : catalog) {
+            byCode.put(target.ruleCode(), target);
+            byName.computeIfAbsent(target.name(), ignored -> new ArrayList<>()).add(target);
+        }
+        Set<ImportTarget> found = new LinkedHashSet<>();
+        for (var product : products) {
+            var target = byCode.get(product.ruleCode());
+            if (target != null) found.add(target);
+            else {
+                var matching = byName.getOrDefault(product.normalizedName(), List.of());
+                if (matching.size() == 1) found.add(matching.get(0));
+            }
+        }
+        return found.stream().sorted(Comparator.comparingLong(ImportTarget::productId)).toList();
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public EstimateUpdate refreshImportedPrediction(ImportTarget target) {
+        long id = target.inventoryId();
+        var estimate = refresh(id, false);
+        var item = repository.find(id);
+        var projection = view(item, timeline.project(item), rate(item));
+        return new EstimateUpdate(target.productId(), target.name(),
+                estimate.rate() == null ? State.INSUFFICIENT : State.READY, estimate.sampleCount(), estimate.label(),
+                (LocalDate) projection.get("reminder_date"));
+    }
+
     /** @param id 库存ID @return 详情；查询时刷新自动缓存，人工参数不被覆盖 */
     public Map<String, Object> detail(long id) {
         refresh(id);
@@ -327,6 +363,10 @@ public class InventoryApplicationService {
 
     /** 重算自动估算并保存有效速度分段；首次有效速度回推历史，后续变化从今日生效，人工模式仍更新自动缓存。 */
     private void refresh(long id) {
+        refresh(id, true);
+    }
+
+    private InventoryPolicy.Estimate refresh(long id, boolean updateStockCache) {
         var item = repository.find(id);
         List<String> warnings = new ArrayList<>();
         var estimate = automaticEstimate(number(item, "normalized_product_id"), (String) item.get("base_unit"), warnings);
@@ -336,7 +376,10 @@ public class InventoryApplicationService {
                 auto_sample_count=excluded.auto_sample_count,purchase_record_count=excluded.purchase_record_count,
                 sample_label=excluded.sample_label,warnings=excluded.warnings,calculated_at=excluded.calculated_at
                 """, id, text(estimate.rate()), estimate.sampleCount(), estimate.purchaseCount(), estimate.label(), String.join("；", warnings), now());
-        timeline.rememberRate(id, "MANUAL".equals(item.get("effective_source")) ? decimal(item, "manual_daily_rate") : estimate.rate());
+        var effectiveRate = "MANUAL".equals(item.get("effective_source")) ? decimal(item, "manual_daily_rate") : estimate.rate();
+        if (updateStockCache) timeline.rememberRate(id, effectiveRate);
+        else timeline.rememberPredictionRate(id, effectiveRate);
+        return estimate;
     }
 
     /** @param productId 商品ID @param unit 计算单位 @param warnings 接收排除原因 @return 只读自动速度估算，不把购买历史自动入库 */

@@ -55,7 +55,7 @@ public class PaymentAdjustmentPolicy {
                     "实付金额明显大于当前商品金额和运费，疑似订单级金额未被安全分摊；已默认排除价格基准，需人工复核。"
             );
         }
-        if (isZero(record.paidAmount()) && isPositive(record.productAmount())) {
+        if (isZero(record.paidAmount()) && isPositive(record.productAmount()) && !explicitGift(record)) {
             // 购物金或礼品卡可能把现金实付冲为 0，此时用商品金额和运费恢复统计口径
             Double adjustedAmount = add(record.productAmount(), record.shippingFee());
             return new PaymentAdjustmentResult(
@@ -99,6 +99,10 @@ public class PaymentAdjustmentPolicy {
         return ratioTolerance.compareTo(MIN_AMOUNT_ANOMALY_TOLERANCE) > 0
                 ? ratioTolerance
                 : MIN_AMOUNT_ANOMALY_TOLERANCE;
+    }
+
+    private boolean explicitGift(RawPurchaseRecord raw) {
+        return raw.importSource() != null && (raw.productName() + " " + raw.sku()).matches("(?s).*(赠品|试用装|非卖品).*");
     }
 
     private boolean isZero(Double value) {

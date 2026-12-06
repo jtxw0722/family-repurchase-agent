@@ -84,15 +84,20 @@ public class InventoryTimelineService {
      * @param rate 日均基础数量，可空表示失去可靠估算
      */
     public void rememberRate(long id, BigDecimal rate) {
+        if (rememberPredictionRate(id, rate)) cache(id);
+    }
+
+    /** 更新预测采用的速度，不写库存数量或修改提醒延后设置。 */
+    public boolean rememberPredictionRate(long id, BigDecimal rate) {
         List<RatePeriod> current = rates(id);
         List<RatePeriod> projected = withRate(current, rate);
-        if (projected.equals(current)) { return; }
+        if (projected.equals(current)) return false;
         RatePeriod changed = projected.get(projected.size() - 1);
         repository.update("""
                 INSERT INTO inventory_consumption_rates(inventory_item_id,effective_date,daily_rate) VALUES(?,?,?)
                 ON CONFLICT(inventory_item_id,effective_date) DO UPDATE SET daily_rate=excluded.daily_rate
                 """, id, changed.date().toString(), text(changed.dailyRate()));
-        cache(id);
+        return true;
     }
 
     /** @param item 库存快照 @return 只读动态预测；查询不每日扣写库存 */

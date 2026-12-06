@@ -1,6 +1,9 @@
 package com.jtxw.familyagent.domain.policy;
 
+import com.jtxw.familyagent.domain.model.RawPurchaseRecord;
 import org.springframework.stereotype.Component;
+
+import java.math.BigDecimal;
 
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -39,6 +42,43 @@ public class QuantityUnitParser {
             return parseCountProduct(countUnit, countTermPatterns(countUnit), productName, sku, price, rawQuantity, rawUnit);
         }
         return passThrough(targetUnit, price, rawQuantity, rawUnit);
+    }
+
+    /** Both import routes use a parsed source total as-is and expand fallback count specifications once. */
+    public QuantityUnitParseResult parseImported(RawPurchaseRecord raw, ProductNameNormalizationResult name, Double price) {
+        if (raw.importSource() == null) {
+            return parse(name.normalizedName(), name.targetUnit(), raw.productName(), raw.sku(),
+                    price, raw.quantity(), raw.unit());
+        }
+        Double pieces = raw.importSource().purchaseCount();
+        if (pieces == null || pieces <= 0 || !Double.isFinite(pieces)) {
+            return unresolvedImport(raw, "购买件数无效");
+        }
+        if (raw.specReviewRequired() && "件".equals(raw.unit())) {
+            return unresolvedImport(raw, "商品规格需复核");
+        }
+
+        String target = name.targetUnit();
+        if ("件".equals(raw.unit())) {
+            if (normalizeCountUnit(target) != null) {
+                var result = parse(name.normalizedName(), target, raw.productName(), raw.sku(), price, pieces, raw.unit());
+                return result.needReview() ? unresolvedImport(raw, result.parseEvidence()) : result;
+            }
+            if (!"件".equals(target) || name.needReview()) {
+                return unresolvedImport(raw, "商品件数无法折成标准计量单位");
+            }
+        } else if (target != null && !target.isBlank() && !name.needReview()) {
+            try {
+                InventoryPolicy.convert(BigDecimal.ONE, raw.unit(), target, null);
+            } catch (IllegalArgumentException invalidUnit) {
+                return unresolvedImport(raw, "规格与归一化单位不兼容");
+            }
+        }
+        return passThrough(target, price, raw.quantity(), raw.unit());
+    }
+
+    private QuantityUnitParseResult unresolvedImport(RawPurchaseRecord raw, String evidence) {
+        return new QuantityUnitParseResult(null, raw.unit(), null, 0.2D, evidence, true);
     }
 
     /**

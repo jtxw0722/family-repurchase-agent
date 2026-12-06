@@ -10,6 +10,22 @@ class QuantityUnitParserTest {
     private final QuantityUnitParser parser = new QuantityUnitParser();
 
     @Test
+    void importedWeightIsAlreadyExpandedAndUnknownPackagesRequireReview() {
+        var name = new ProductNameNormalizationResult("猫砂", "kg", 1D, "cat_litter", false);
+        var source = new com.jtxw.familyagent.domain.model.ImportLineSource(2, "1", "synthetic", "",
+                "", 2D, "件", 20D, 40D, 0D);
+        var parsed = new com.jtxw.familyagent.domain.model.RawPurchaseRecord("2026-05-01", "taobao",
+                "audit", "猫砂", "4.5kg", "", "", 9D, "kg", 40D, "CNY").withImportSource(source);
+        var unknown = new com.jtxw.familyagent.domain.model.RawPurchaseRecord("2026-05-01", "taobao",
+                "audit", "猫砂", "组合装", "", "", 2D, "件", 40D, "CNY").withImportSource(source);
+
+        assertThat(parser.parseImported(parsed, name, 40D).quantity()).isEqualTo(9D);
+        var review = parser.parseImported(unknown, name, 40D);
+        assertThat(review.quantity()).isNull();
+        assertThat(review.needReview()).isTrue();
+    }
+
+    @Test
     void shouldParseLaundryBeadsMultipack() {
         ProductNameNormalizationResult name = normalizer.normalize("洗衣凝珠", "12颗*3盒");
         QuantityUnitParseResult result = parse(name, "洗衣凝珠", "12颗*3盒", 36.0D, 1D);

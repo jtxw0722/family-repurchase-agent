@@ -2,6 +2,9 @@ package com.jtxw.familyagent.infrastructure.persistence;
 
 import com.jtxw.familyagent.common.ClockUtils;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.support.GeneratedKeyHolder;
+
+import java.sql.Statement;
 import org.springframework.stereotype.Repository;
 
 /**
@@ -24,9 +27,18 @@ public class ImportBatchRepository {
      * @return 导入批次 ID
      */
     public long create(String sourceFile) {
-        jdbcTemplate.update("INSERT INTO raw_import_batches(source_file, status, created_at) VALUES (?, ?, ?)",
-                sourceFile, "running", ClockUtils.nowText());
-        return jdbcTemplate.queryForObject("SELECT last_insert_rowid()", Long.class);
+        var key = new GeneratedKeyHolder();
+        jdbcTemplate.update(connection -> {
+            var statement = connection.prepareStatement(
+                    "INSERT INTO raw_import_batches(source_file, status, created_at) VALUES (?, ?, ?)",
+                    Statement.RETURN_GENERATED_KEYS);
+            statement.setString(1, sourceFile);
+            statement.setString(2, "running");
+            statement.setString(3, ClockUtils.nowText());
+            return statement;
+        }, key);
+        if (key.getKey() == null) throw new IllegalStateException("无法获取订单导入批次 ID");
+        return key.getKey().longValue();
     }
 
     /**
@@ -41,7 +53,10 @@ public class ImportBatchRepository {
      * @param reviewCount   导入阶段直接创建的待复核记录数
      */
     public void complete(long batchId, int totalCount, int importedCount, int reviewCount) {
-        jdbcTemplate.update("UPDATE raw_import_batches SET status=?, total_count=?, imported_count=?, review_count=? WHERE id=?",
-                "completed", totalCount, importedCount, reviewCount, batchId);
+        int updated = jdbcTemplate.update("""
+                UPDATE raw_import_batches SET status=?, total_count=?, imported_count=?, review_count=?
+                WHERE id=? AND status=?
+                """, "completed", totalCount, importedCount, reviewCount, batchId, "running");
+        if (updated != 1) throw new IllegalStateException("订单导入批次未能完成");
     }
 }
