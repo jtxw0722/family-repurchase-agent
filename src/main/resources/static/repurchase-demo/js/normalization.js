@@ -1,9 +1,16 @@
 // 归一化规则管理。
 import { applyCompareRuleBinding, populateCompareCategoryOptions, populateCompareRuleOptions } from "./compare.js";
 import { RULE_CODE_DEBOUNCE_MS, endpoints } from "./config.js";
+import { loadHomeDashboards } from "./dashboard.js";
 import { populateRecordRuleOptions, syncRecordRuleSelectionByName } from "./record.js";
-import { $, compact, display, firstValue, formValues, formatDecision, formatEnabled, formatQuantity, formatUnitFamily, formatUnitPrice, get, getJson, htmlEscape, isEmptyValue, joinKeywords, metric, normalizeUnitFamily, optionalNumber, optionalText, postJson, renderTable, splitKeywords } from "./shared.js";
+import { $, compact, display, firstValue, formValues, formatDecision, formatQuantity, formatUnitFamily, formatUnitPrice, get, getJson, htmlEscape, isEmptyValue, joinKeywords, metric, normalizeUnitFamily, optionalNumber, optionalText, postJson, renderTable, splitKeywords } from "./shared.js";
 import { state } from "./state.js";
+
+let ruleOrderDraft = null;
+let originalRuleOrder = [];
+let savingRuleOrder = false;
+let ruleLibraryLoading = false;
+let ruleLibraryRequest = 0;
 
 export function buildNormalizationPayload() {
     var value = formValues('normalization-form');
@@ -77,10 +84,11 @@ export function renderNormalizationLibrary(items) {
 export function renderNormalizationLibraryTable() {
     var target = $('normalization-library-list');
     var category = $('normalization-library-category-filter').value;
-    var visibleItems = state.normalizationLibraryItems.filter(function (item) {
+    var visibleItems = (ruleOrderDraft || state.normalizationLibraryItems).filter(function (item) {
         return !category || String(item.category || '').trim() === category;
     });
-    if (!state.normalizationLibraryItems.length) {
+    updateRuleOrderControls();
+    if (!visibleItems.length && !state.normalizationLibraryItems.length) {
         target.className = 'library-state';
         target.innerHTML = '<div><strong>还没有规则记录</strong><span>可以先新增一条规则。</span></div>';
         return;
@@ -90,8 +98,13 @@ export function renderNormalizationLibraryTable() {
         target.innerHTML = '<div><strong>该品类下暂无规则</strong><span>可以选择其他品类或全部品类。</span></div>';
         return;
     }
-    target.className = '';
-    target.innerHTML = renderTable([
+    var scrollLeft = target.querySelector?.('.table-wrap')?.scrollLeft || 0;
+    target.className = ruleOrderDraft ? 'rule-order-editing' : '';
+    var rows = visibleItems.map(function (item, index) {
+        return { ...item, rowNumber: index + 1 };
+    });
+    var columns = [
+        { key: 'rowNumber', label: '序号' },
         { key: 'ruleCode', label: '规则编码' },
         { key: 'normalizedName', label: '归一化名称' },
         { key: 'category', label: '品类' },
@@ -100,16 +113,25 @@ export function renderNormalizationLibraryTable() {
         { key: 'sampleCount', label: '样本数量', formatter: formatQuantity },
         { key: 'keywords', label: '正向关键词', value: function (row) { return renderKeywordTags(row.keywords, 'include'); }, wrap: true },
         { key: 'excludeKeywords', label: '排除关键词', value: function (row) { return renderKeywordTags(row.excludeKeywords, 'exclude'); }, wrap: true },
-        { key: 'priority', label: '优先级', formatter: formatQuantity },
-        { key: 'enabled', label: '状态', formatter: formatEnabled },
-        { key: 'source', label: '来源' }
-    ], visibleItems).replace(/&lt;div class=&quot;keyword-tags&quot;&gt;/g, '<div class="keyword-tags">')
+        { key: 'priority', label: '优先级', formatter: formatQuantity }
+    ];
+    if (ruleOrderDraft) {
+        columns.unshift({
+            label: '拖动',
+            render: row => '<button type="button" class="rule-order-handle" aria-label="调整 '
+                + htmlEscape(row.normalizedName) + ' 的顺序" title="拖动或使用上下方向键调整顺序"'
+                + (savingRuleOrder ? ' disabled' : '') + '><span aria-hidden="true">⠿</span></button>'
+        });
+    }
+    target.innerHTML = renderTable(columns, rows).replace(/&lt;div class=&quot;keyword-tags&quot;&gt;/g, '<div class="keyword-tags">')
         .replace(/&lt;\/div&gt;/g, '</div>')
         .replace(/&lt;span class=&quot;keyword-tag &quot;&gt;/g, '<span class="keyword-tag ">')
         .replace(/&lt;span class=&quot;keyword-tag exclude&quot;&gt;/g, '<span class="keyword-tag exclude">')
         .replace(/&lt;\/span&gt;/g, '</span>');
-    bindRuleRows();
-    if ($('normalization-action').value !== 'create_rule') {
+    var scroll = target.querySelector?.('.table-wrap');
+    if (scroll) scroll.scrollLeft = scrollLeft;
+    if (!ruleOrderDraft) bindRuleRows();
+    if (!ruleOrderDraft && $('normalization-action').value !== 'create_rule') {
         markSelectedRule($('normalization-rule-code').value);
     }
 }
@@ -132,17 +154,187 @@ export function populateNormalizationLibraryCategoryFilter() {
 export async function loadNormalizationLibrary(force) {
     var target = $('normalization-library-list');
     if (!target) return;
-    if (state.normalizationLibraryLoaded && !force) return;
-    target.className = 'library-state';
-    target.innerHTML = '<div><strong>正在加载</strong><span>正在读取当前规则库。</span></div>';
+    if ((state.normalizationLibraryLoaded || ruleLibraryLoading) && !force) return;
+    const request = ++ruleLibraryRequest;
+    ruleLibraryLoading = true;
+    updateRuleOrderControls();
+    if (!ruleOrderDraft) {
+        target.className = 'library-state';
+        target.innerHTML = '<div><strong>正在加载</strong><span>正在读取当前规则库。</span></div>';
+    }
     try {
         var items = await getJson(endpoints.normalizationLibrary);
+        if (request !== ruleLibraryRequest) return;
         state.normalizationLibraryLoaded = true;
         renderNormalizationLibrary(items);
     } catch (error) {
-        target.className = 'library-state';
-        target.innerHTML = '<div><strong>规则库加载失败</strong><span>' + htmlEscape(error.message || '请稍后重试。') + '</span></div>';
+        if (request !== ruleLibraryRequest) return;
+        if (!ruleOrderDraft) {
+            target.className = 'library-state';
+            target.innerHTML = '<div><strong>规则库加载失败</strong><span>' + htmlEscape(error.message || '请稍后重试。') + '</span></div>';
+        }
+    } finally {
+        if (request === ruleLibraryRequest) {
+            ruleLibraryLoading = false;
+            updateRuleOrderControls();
+        }
     }
+}
+
+function updateRuleOrderControls() {
+    const edit = $('edit-normalization-order');
+    if (!edit) return;
+    const editing = ruleOrderDraft !== null;
+    const category = $('normalization-library-category-filter');
+    const save = $('save-normalization-order');
+    const cancel = $('cancel-normalization-order');
+    edit.disabled = Boolean(category.value) || ruleLibraryLoading || !state.normalizationLibraryLoaded
+        || state.normalizationLibraryItems.length < 2;
+    edit.classList.toggle('hidden', editing);
+    save.classList.toggle('hidden', !editing);
+    cancel.classList.toggle('hidden', !editing);
+    save.disabled = savingRuleOrder || !ruleOrderDraft?.some((row, index) => row.ruleCode !== originalRuleOrder[index]);
+    cancel.disabled = savingRuleOrder;
+    category.disabled = editing;
+    $('refresh-normalization-library').disabled = editing || ruleLibraryLoading;
+}
+
+function showRuleOrderFeedback(message) {
+    const feedback = $('normalization-order-feedback');
+    feedback.textContent = message;
+    feedback.classList.toggle('hidden', !message);
+}
+
+function editRuleOrder() {
+    if ($('edit-normalization-order').disabled || ruleOrderDraft) return;
+    ruleOrderDraft = state.normalizationLibraryItems.slice();
+    originalRuleOrder = ruleOrderDraft.map(row => row.ruleCode);
+    showRuleOrderFeedback('');
+    renderNormalizationLibraryTable();
+    $('normalization-library-list').querySelector('.rule-order-handle')?.focus({ preventScroll: true });
+}
+
+function cancelRuleOrder() {
+    if (savingRuleOrder) return;
+    ruleOrderDraft = null;
+    showRuleOrderFeedback('');
+    renderNormalizationLibraryTable();
+    $('edit-normalization-order').focus();
+}
+
+async function saveRuleOrder() {
+    if ($('save-normalization-order').disabled || !ruleOrderDraft) return;
+    savingRuleOrder = true;
+    showRuleOrderFeedback('正在保存顺序…');
+    renderNormalizationLibraryTable();
+    let items;
+    try {
+        items = await postJson(endpoints.normalizationDisplayOrder, {
+            originalOrder: originalRuleOrder,
+            ruleCodes: ruleOrderDraft.map(row => row.ruleCode)
+        });
+        if (!Array.isArray(items)) throw new Error('未收到更新后的规则列表。');
+    } catch (error) {
+        showRuleOrderFeedback('保存顺序失败。' + error.message);
+    } finally {
+        savingRuleOrder = false;
+    }
+    if (Array.isArray(items)) {
+        ruleOrderDraft = null;
+        ruleLibraryRequest++;
+        ruleLibraryLoading = false;
+        renderNormalizationLibrary(items);
+        showRuleOrderFeedback('顺序已保存。');
+        if ($('assistant')?.classList.contains('active')) loadHomeDashboards();
+    } else {
+        renderNormalizationLibraryTable();
+    }
+    if ($('normalization').classList.contains('active')) {
+        $(ruleOrderDraft ? 'save-normalization-order' : 'edit-normalization-order').focus();
+    }
+}
+
+function bindRuleOrderMovement(list) {
+    let drag = null;
+    const rowIndex = row => ruleOrderDraft?.findIndex(item => item.ruleCode === row?.dataset.ruleCode) ?? -1;
+
+    function move(from, to, preventScroll) {
+        if (from === to || from < 0 || to < 0 || to >= ruleOrderDraft.length) return;
+        const [row] = ruleOrderDraft.splice(from, 1);
+        ruleOrderDraft.splice(to, 0, row);
+        renderNormalizationLibraryTable();
+        list.querySelectorAll('.rule-order-handle')[to].focus({ preventScroll });
+        showRuleOrderFeedback('「' + row.normalizedName + '」已移到第 ' + (to + 1) + ' 位。');
+    }
+
+    function clearDrag() {
+        cancelAnimationFrame(drag.frame);
+        drag.target?.classList.remove('rule-order-drop-before', 'rule-order-drop-after');
+        drag.handle.classList.remove('dragging');
+        drag = null;
+    }
+
+    const rowUnderPointer = event => document.elementFromPoint(event.clientX, event.clientY)?.closest('.rule-row');
+
+    function highlightDropTarget() {
+        const row = rowUnderPointer(drag.point);
+        const target = list.contains(row) ? row : null;
+        if (target === drag.target) return;
+        drag.target?.classList.remove('rule-order-drop-before', 'rule-order-drop-after');
+        drag.target = target;
+        const to = rowIndex(target);
+        if (to >= 0 && to !== drag.from) {
+            target.classList.add(to < drag.from ? 'rule-order-drop-before' : 'rule-order-drop-after');
+        }
+    }
+
+    function scrollWhileDragging() {
+        if (!list.contains(drag.handle)) {
+            clearDrag();
+            return;
+        }
+        const edge = 48;
+        const y = drag.point.clientY;
+        const distanceFromBottom = window.innerHeight - y;
+        if (y >= 0 && y < edge) {
+            window.scrollBy(0, y - edge);
+        } else if (distanceFromBottom >= 0 && distanceFromBottom < edge) {
+            window.scrollBy(0, edge - distanceFromBottom);
+        }
+        highlightDropTarget();
+        drag.frame = requestAnimationFrame(scrollWhileDragging);
+    }
+
+    list.addEventListener('pointerdown', event => {
+        const handle = event.target.closest('.rule-order-handle');
+        if (drag && !list.contains(drag.handle)) clearDrag();
+        if (!handle || savingRuleOrder || drag || event.button !== 0) return;
+        drag = { handle, pointerId: event.pointerId, from: rowIndex(handle.closest('.rule-row')), point: event, frame: 0 };
+        handle.setPointerCapture(event.pointerId);
+        handle.classList.add('dragging');
+    });
+    list.addEventListener('pointermove', event => {
+        if (drag?.pointerId !== event.pointerId) return;
+        drag.point = event;
+        if (!drag.frame) drag.frame = requestAnimationFrame(scrollWhileDragging);
+    });
+    list.addEventListener('pointerup', event => {
+        if (drag?.pointerId !== event.pointerId) return;
+        const row = rowUnderPointer(event);
+        const from = drag.from;
+        clearDrag();
+        if (ruleOrderDraft && !savingRuleOrder && list.contains(row)) move(from, rowIndex(row), true);
+    });
+    ['pointercancel', 'lostpointercapture'].forEach(type => list.addEventListener(type, event => {
+        if (drag?.pointerId === event.pointerId) clearDrag();
+    }));
+    list.addEventListener('keydown', event => {
+        const handle = event.target.closest('.rule-order-handle');
+        if (!handle || savingRuleOrder || drag || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+        event.preventDefault();
+        const from = rowIndex(handle.closest('.rule-row'));
+        move(from, from + (event.key === 'ArrowUp' ? -1 : 1), false);
+    });
 }
 
 export function findRuleByNormalizedName(normalizedName) {
@@ -576,7 +768,12 @@ export function formatNormalizationAction(value) {
 
 // 仅在模块HTML全部挂载后绑定一次，不在导航切换时重新初始化。
 export function initNormalization() {
+    $('edit-normalization-order').addEventListener('click', editRuleOrder);
+    $('save-normalization-order').addEventListener('click', saveRuleOrder);
+    $('cancel-normalization-order').addEventListener('click', cancelRuleOrder);
+    bindRuleOrderMovement($('normalization-library-list'));
     $('refresh-normalization-library').addEventListener('click', function () {
+        showRuleOrderFeedback('');
         state.normalizationLibraryLoaded = false;
         loadNormalizationLibrary(true);
     });

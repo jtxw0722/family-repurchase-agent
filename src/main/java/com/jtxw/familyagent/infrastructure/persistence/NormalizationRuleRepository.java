@@ -88,14 +88,14 @@ public class NormalizationRuleRepository {
      * decision = include、非重复、dedupe_status = unique、unit_price 有效且 total_amount 大于 0。
      * 单价中位数还要求历史单位与当前标准单位相同，避免混算不同计量单位。</p>
      *
-     * @return 按 priority 降序排列的名称库条目
+     * @return 按展示顺序排列的名称库条目
      */
     public List<NormalizationLibraryItem> listLibraryItems() {
         return jdbcTemplate.query("""
                 SELECT id, rule_code, normalized_name, category, standard_unit, unit_family,
                        priority, enabled, source
                 FROM normalization_rules
-                ORDER BY priority DESC, id ASC
+                ORDER BY display_order IS NULL, display_order, id
                 """, (rs, rowNum) -> {
             long ruleId = rs.getLong("id");
             String normalizedName = rs.getString("normalized_name");
@@ -114,6 +114,24 @@ public class NormalizationRuleRepository {
                     medianEffectiveUnitPrice(normalizedName, rs.getString("standard_unit"))
             );
         });
+    }
+
+    public List<String> listRuleCodesInDisplayOrder() {
+        return jdbcTemplate.queryForList("""
+                SELECT rule_code FROM normalization_rules
+                ORDER BY display_order IS NULL, display_order, id
+                """, String.class);
+    }
+
+    public void updateDisplayOrder(List<String> ruleCodes) {
+        for (int index = 0; index < ruleCodes.size(); index++) {
+            int updated = jdbcTemplate.update(
+                    "UPDATE normalization_rules SET display_order = ? WHERE rule_code = ?",
+                    index + 1, ruleCodes.get(index));
+            if (updated != 1) {
+                throw new IllegalStateException("规则列表已变化，请取消排序并刷新列表后重试。");
+            }
+        }
     }
 
     /**
@@ -144,7 +162,7 @@ public class NormalizationRuleRepository {
                        MAX(CASE WHEN p.recent_rank = 1 THEN date(p.purchase_time) END) AS latest_date
                 FROM normalization_rules r LEFT JOIN ranked_prices p ON p.rule_id = r.id
                 GROUP BY r.id
-                ORDER BY COALESCE(r.category, ''), r.priority DESC, r.id
+                ORDER BY r.display_order IS NULL, r.display_order, r.id
                 """.formatted(EFFECTIVE_PRICE_SAMPLE), (rs, rowNum) -> {
             // 在 Java 中用十进制数求中位，避免 SQL 浮点平均产生尾差。
             BigDecimal lower = rs.getBigDecimal("lower_middle");
@@ -244,8 +262,9 @@ public class NormalizationRuleRepository {
         jdbcTemplate.update(connection -> {
             PreparedStatement preparedStatement = connection.prepareStatement("""
                     INSERT INTO normalization_rules(rule_code, normalized_name, category, standard_unit, unit_family,
-                        priority, enabled, source, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+                        priority, enabled, source, created_at, updated_at, display_order)
+                    VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?,
+                        (SELECT COALESCE(MAX(display_order), 0) + 1 FROM normalization_rules))
                     """, Statement.RETURN_GENERATED_KEYS);
             preparedStatement.setString(1, ruleCode);
             preparedStatement.setString(2, normalizedName);

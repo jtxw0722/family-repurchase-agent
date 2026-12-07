@@ -61,6 +61,7 @@ public class DatabaseInitializer implements ApplicationRunner {
             ensureReviewItemColumns();
             ensureNormalizationLlmTaskTable();
             executeSqlResource(DATA_SQL_PATH);
+            ensureNormalizationDisplayOrder();
         } catch (IOException e) {
             throw new IllegalStateException("初始化数据库失败", e);
         }
@@ -143,6 +144,30 @@ public class DatabaseInitializer implements ApplicationRunner {
         }
         if (!columns.contains("review_note")) {
             jdbcTemplate.execute("ALTER TABLE review_items ADD COLUMN review_note TEXT");
+        }
+    }
+
+    private void ensureNormalizationDisplayOrder() {
+        if (jdbcTemplate.queryForList("PRAGMA table_info(normalization_rules)").stream()
+                .noneMatch(row -> "display_order".equals(row.get("name")))) {
+            jdbcTemplate.execute("ALTER TABLE normalization_rules ADD COLUMN display_order INTEGER");
+        }
+        if (Boolean.TRUE.equals(jdbcTemplate.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM normalization_rules WHERE display_order IS NULL)", Boolean.class))) {
+            jdbcTemplate.update("""
+                    WITH existing AS (SELECT MAX(display_order) AS last_position FROM normalization_rules),
+                    positions AS MATERIALIZED (
+                        SELECT id, COALESCE(last_position, 0) + ROW_NUMBER() OVER (
+                            ORDER BY CASE WHEN last_position IS NULL THEN priority END DESC, id
+                        ) AS position
+                        FROM normalization_rules CROSS JOIN existing
+                        WHERE display_order IS NULL
+                    )
+                    UPDATE normalization_rules
+                    SET display_order = positions.position
+                    FROM positions
+                    WHERE normalization_rules.id = positions.id
+                    """);
         }
     }
 

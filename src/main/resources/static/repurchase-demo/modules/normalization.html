@@ -7,8 +7,12 @@
                     <option value="">全部品类</option>
                 </select>
                 <button id="refresh-normalization-library" class="btn btn-secondary btn-small" type="button">刷新列表</button>
+                <button id="edit-normalization-order" class="btn btn-secondary btn-small" type="button" disabled>修改顺序</button>
+                <button id="save-normalization-order" class="btn btn-primary btn-small hidden" type="button">保存顺序</button>
+                <button id="cancel-normalization-order" class="btn btn-secondary btn-small hidden" type="button">取消</button>
             </div>
         </div>
+        <p id="normalization-order-feedback" class="helper hidden" role="status"></p>
         <div class="library-body">
             <div id="normalization-library-list" class="library-state"><div><strong>等待加载</strong><span>打开规则管理后会自动加载规则库。</span></div></div>
         </div>

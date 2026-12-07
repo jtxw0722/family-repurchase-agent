@@ -163,7 +163,8 @@ export function renderTable(columns, rows) {
         html += '<tr' + (row.ruleCode ? ' class="rule-row" data-rule-code="' + htmlEscape(row.ruleCode) + '"' : '') + '>';
         columns.forEach(function (column) {
             var title = column.title && column.title(row);
-            html += '<td' + (column.wrap ? ' class="wrap"' : '') + (title ? ' title="' + htmlEscape(title) + '"' : '') + '>' + htmlEscape(tableCell(row, column)) + '</td>';
+            var content = column.render ? column.render(row) : htmlEscape(tableCell(row, column));
+            html += '<td' + (column.wrap ? ' class="wrap"' : '') + (title ? ' title="' + htmlEscape(title) + '"' : '') + '>' + content + '</td>';
         });
         html += '</tr>';
     });
@@ -239,8 +240,6 @@ export function uniqueValues(values) {
     });
     return result;
 }
-
-export function formatEnabled(value) { return value ? '启用' : '停用'; }
 
 export function formatKeywordList(values) {
     if (!Array.isArray(values) || !values.length) return '—';

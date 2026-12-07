@@ -857,13 +857,31 @@ td.center { text-align: center; }
 .keyword-tag.exclude { color: var(--amber); background: var(--amber-soft); }
 
 .library-panel { margin-bottom: 16px; }
-.library-controls { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+.library-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .library-category-filter { width: 160px; min-height: 36px; padding: 8px 12px; font-size: 12px; }
 .library-body { min-width: 0; }
+.library-controls button:disabled { opacity: .48; cursor: default; }
 /* 突出规则库中的归一化名称。 */
-#normalization-library-list tbody td:nth-child(2) { font-weight: 800; }
+#normalization-library-list:not(.rule-order-editing) td:nth-child(3),
+#normalization-library-list.rule-order-editing td:nth-child(4) { font-weight: 800; }
 .rule-row { cursor: pointer; }
 .rule-row.selected { background: rgba(100, 92, 245, .08); }
+.rule-order-editing .rule-row { cursor: default; }
+.rule-order-handle {
+    min-width: 36px;
+    min-height: 36px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--primary-soft);
+    color: var(--primary-dark);
+    font-size: 20px;
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+}
+.rule-order-handle.dragging { cursor: grabbing; }
+.rule-order-drop-before td { box-shadow: inset 0 3px var(--primary); }
+.rule-order-drop-after td { box-shadow: inset 0 -3px var(--primary); }
 .online-import-warning { background: var(--amber-soft); }
 .online-import-invalid { background: var(--red-soft); }
 .online-import-table input { min-width: 120px; min-height: 36px; padding: 6px 8px; }

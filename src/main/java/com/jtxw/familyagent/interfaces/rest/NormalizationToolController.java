@@ -67,6 +67,14 @@ public class NormalizationToolController {
         return normalizationLibraryService.listLibraryItems();
     }
 
+    @Operation(summary = "保存规则展示顺序")
+    @PostMapping("/normalization-library/display-order")
+    public List<NormalizationLibraryItem> saveDisplayOrder(@RequestBody DisplayOrderRequest request) {
+        return normalizationLibraryService.saveDisplayOrder(request.originalOrder(), request.ruleCodes());
+    }
+
+    public record DisplayOrderRequest(List<String> originalOrder, List<String> ruleCodes) {}
+
     /**
      * 统一处理归一化规则库写操作。
      *

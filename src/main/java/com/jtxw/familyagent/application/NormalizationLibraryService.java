@@ -149,6 +149,26 @@ public class NormalizationLibraryService {
         return normalizationRuleRepository.listLibraryItems();
     }
 
+    @Transactional(rollbackFor = Exception.class)
+    public List<NormalizationLibraryItem> saveDisplayOrder(List<String> originalOrder, List<String> ruleCodes) {
+        if (originalOrder == null || ruleCodes == null || ruleCodes.isEmpty()
+                || ruleCodes.stream().anyMatch(code -> code == null || code.isBlank())
+                || new HashSet<>(ruleCodes).size() != ruleCodes.size()
+                || originalOrder.size() != ruleCodes.size()
+                || !new HashSet<>(ruleCodes).equals(new HashSet<>(originalOrder))) {
+            throw new IllegalArgumentException("请提交全部规则，且每条规则只能出现一次。");
+        }
+        databaseInitializer.initialize();
+        List<String> currentOrder = normalizationRuleRepository.listRuleCodesInDisplayOrder();
+        if (!currentOrder.equals(ruleCodes)) {
+            if (!currentOrder.equals(originalOrder)) {
+                throw new IllegalStateException("规则列表或顺序已变化，请取消排序并刷新列表后重试。");
+            }
+            normalizationRuleRepository.updateDisplayOrder(ruleCodes);
+        }
+        return normalizationRuleRepository.listLibraryItems();
+    }
+
     /**
      * 执行归一化规则库统一写操作。
      *

@@ -1,5 +1,6 @@
 package com.jtxw.familyagent.infrastructure.persistence;
 
+import com.jtxw.familyagent.application.NormalizationLibraryService;
 import com.jtxw.familyagent.common.ClockUtils;
 import com.jtxw.familyagent.domain.model.NormalizationLibraryItem;
 import com.jtxw.familyagent.domain.model.PriceOverviewItem;
@@ -11,7 +12,9 @@ import com.jtxw.familyagent.domain.policy.UnitFamily;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
 import java.nio.file.Files;
@@ -19,6 +22,7 @@ import java.nio.file.Path;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * @Author: jtxw
@@ -48,6 +52,40 @@ class NormalizationRuleRepositoryTest {
         jdbcTemplate = new JdbcTemplate(dataSource);
         new DatabaseInitializer(jdbcTemplate).initialize();
         repository = new NormalizationRuleRepository(jdbcTemplate);
+    }
+
+    @Test
+    void shouldMigrateExistingRulesAndPersistOrderForLibraryAndPriceOverview() {
+        jdbcTemplate.execute("ALTER TABLE normalization_rules DROP COLUMN display_order");
+        jdbcTemplate.update("UPDATE normalization_rules SET priority = 110 WHERE rule_code = 'laundry_detergent'");
+        DatabaseInitializer initializer = new DatabaseInitializer(jdbcTemplate);
+        initializer.initialize();
+        List<String> original = repository.listRuleCodesInDisplayOrder();
+        assertThat(original).containsExactly("laundry_detergent", "cat_litter", "cat_food", "tissue");
+
+        var service = new NormalizationLibraryService(initializer, repository);
+        var transaction = new TransactionTemplate(new DataSourceTransactionManager(jdbcTemplate.getDataSource()));
+        List<String> desired = List.of("tissue", "cat_food", "laundry_detergent", "cat_litter");
+        assertThat(transaction.<List<NormalizationLibraryItem>>execute(status -> service.saveDisplayOrder(original, desired)))
+                .extracting(NormalizationLibraryItem::ruleCode).containsExactlyElementsOf(desired);
+        assertThat(transaction.<List<NormalizationLibraryItem>>execute(status -> service.saveDisplayOrder(original, desired)))
+                .extracting(NormalizationLibraryItem::ruleCode).containsExactlyElementsOf(desired);
+        assertThatThrownBy(() -> transaction.execute(status ->
+                service.saveDisplayOrder(original, List.of("cat_food", "tissue", "cat_litter", "laundry_detergent"))))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> transaction.execute(status ->
+                service.saveDisplayOrder(original, List.of("tissue", "tissue", "cat_food", "cat_litter"))))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        initializer.initialize();
+        var reopenedRepository = new NormalizationRuleRepository(new JdbcTemplate(jdbcTemplate.getDataSource()));
+        assertThat(reopenedRepository.listPriceOverview()).extracting(PriceOverviewItem::normalizedName)
+                .containsExactly("纸巾", "猫粮", "洗衣液", "猫砂");
+        reopenedRepository.createRule("freeze_drying", "冻干", "宠物用品", "g", "weight", 150, "manual");
+        assertThat(reopenedRepository.listRuleCodesInDisplayOrder())
+                .containsExactly("tissue", "cat_food", "laundry_detergent", "cat_litter", "freeze_drying");
+        assertThat(reopenedRepository.listEnabledProductRules()).extracting(ProductRule::id)
+                .containsExactly("freeze_drying", "laundry_detergent", "cat_litter", "cat_food", "tissue");
     }
 
     @Test

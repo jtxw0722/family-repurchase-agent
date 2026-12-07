@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS normalization_rules (
     unit_family TEXT NOT NULL,
     priority INTEGER NOT NULL DEFAULT 100,
     enabled INTEGER NOT NULL DEFAULT 1,
+    display_order INTEGER,
     source TEXT NOT NULL DEFAULT 'system',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL

@@ -8,6 +8,7 @@ export const endpoints = {
     parseOrderImage: '/api/tools/parse-order-image',
     normalization: '/api/tools/normalization-library',
     normalizationLibrary: '/api/tools/normalization-library',
+    normalizationDisplayOrder: '/api/tools/normalization-library/display-order',
     ruleCodeSuggestion: '/api/tools/normalization-rule-code-suggestion',
     import: '/api/tools/import-file'
 };
